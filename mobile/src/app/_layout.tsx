@@ -13,6 +13,8 @@ export default function RootLayout() {
         }}
       >
         <Stack.Screen name="index" options={{ title: "CareConnect" }} />
+        <Stack.Screen name="auth" options={{ title: "Sign In", headerShown: false }} />
+        <Stack.Screen name="circle-setup" options={{ title: "Care Circle Setup" }} />
       </Stack>
     </>
   );
