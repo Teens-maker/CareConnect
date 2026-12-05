@@ -1,15 +1,16 @@
-﻿import { Router } from "express";
+import { Router } from "express";
 import crypto from "crypto";
 import { prisma } from "../lib/prisma";
 import { requireAuth, AuthRequest } from "../middleware/auth";
 
 const router = Router();
-
-// All circle routes require authentication
 router.use(requireAuth);
 
+const VALID_CATEGORIES = ["SHIFT", "MEDICATION", "APPOINTMENT", "ERRAND"] as const;
+const VALID_MOODS = ["GOOD", "FAIR", "NEEDS_ATTENTION"] as const;
+
 function generateInviteCode(): string {
-  return crypto.randomBytes(3).toString("hex").toUpperCase(); // e.g. "A4F91C"
+  return crypto.randomBytes(3).toString("hex").toUpperCase();
 }
 
 // GET /api/circles - List all Care Circles the authenticated user belongs to
@@ -130,12 +131,12 @@ router.get("/:circleId/today", async (req: AuthRequest, res) => {
           include: { user: { select: { id: true, name: true, email: true } } },
         },
         shifts: {
-          orderBy: { scheduledAt: "asc" },
+          orderBy: [{ status: "desc" }, { scheduledAt: "asc" }],
           include: { assignee: { select: { id: true, name: true } } },
         },
         handoffNotes: {
           orderBy: { createdAt: "desc" },
-          take: 10,
+          take: 15,
           include: { author: { select: { id: true, name: true } } },
         },
       },
@@ -165,14 +166,32 @@ router.post("/:circleId/shifts", async (req: AuthRequest, res) => {
       return res.status(400).json({ error: "title and scheduledAt (ISO date string) are required" });
     }
 
+    const normalizedCategory = String(category || "SHIFT").toUpperCase();
+    if (!VALID_CATEGORIES.includes(normalizedCategory as any)) {
+      return res.status(400).json({ error: `category must be one of ${VALID_CATEGORIES.join(", ")}` });
+    }
+
+    const parsedDate = new Date(scheduledAt);
+    if (Number.isNaN(parsedDate.getTime())) {
+      return res.status(400).json({ error: "scheduledAt must be a valid ISO date string" });
+    }
+
+    const targetAssigneeId = assigneeId ? String(assigneeId) : req.userId!;
+    const assigneeMember = await prisma.circleMember.findUnique({
+      where: { userId_circleId: { userId: targetAssigneeId, circleId } },
+    });
+    if (!assigneeMember) {
+      return res.status(400).json({ error: "Assignee must be a member of this Care Circle" });
+    }
+
     const shift = await prisma.careShift.create({
       data: {
         title: String(title).trim(),
-        category: category || "SHIFT",
-        scheduledAt: new Date(scheduledAt),
+        category: normalizedCategory,
+        scheduledAt: parsedDate,
         notes: notes ? String(notes).trim() : null,
         circleId,
-        assigneeId: assigneeId || req.userId!,
+        assigneeId: targetAssigneeId,
       },
       include: { assignee: { select: { id: true, name: true } } },
     });
@@ -184,7 +203,7 @@ router.post("/:circleId/shifts", async (req: AuthRequest, res) => {
   }
 });
 
-// PATCH /api/circles/:circleId/shifts/:shiftId/status - Toggle shift status (SCHEDULED | COMPLETED | MISSED)
+// PATCH /api/circles/:circleId/shifts/:shiftId/status - Toggle shift status
 router.patch("/:circleId/shifts/:shiftId/status", async (req: AuthRequest, res) => {
   try {
     const circleId = String(req.params.circleId);
@@ -202,6 +221,11 @@ router.patch("/:circleId/shifts/:shiftId/status", async (req: AuthRequest, res) 
       return res.status(400).json({ error: "status must be SCHEDULED, COMPLETED, or MISSED" });
     }
 
+    const existing = await prisma.careShift.findFirst({ where: { id: shiftId, circleId } });
+    if (!existing) {
+      return res.status(404).json({ error: "Shift not found in this Care Circle" });
+    }
+
     const updated = await prisma.careShift.update({
       where: { id: shiftId },
       data: { status },
@@ -212,6 +236,32 @@ router.patch("/:circleId/shifts/:shiftId/status", async (req: AuthRequest, res) 
   } catch (error) {
     console.error("Update shift status error:", error);
     res.status(500).json({ error: "Failed to update shift status" });
+  }
+});
+
+// DELETE /api/circles/:circleId/shifts/:shiftId - Remove a shift
+router.delete("/:circleId/shifts/:shiftId", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    const shiftId = String(req.params.shiftId);
+
+    const membership = await prisma.circleMember.findUnique({
+      where: { userId_circleId: { userId: req.userId!, circleId } },
+    });
+    if (!membership || membership.role === "VIEWER") {
+      return res.status(403).json({ error: "Insufficient permissions to delete shifts" });
+    }
+
+    const existing = await prisma.careShift.findFirst({ where: { id: shiftId, circleId } });
+    if (!existing) {
+      return res.status(404).json({ error: "Shift not found in this Care Circle" });
+    }
+
+    await prisma.careShift.delete({ where: { id: shiftId } });
+    res.json({ deleted: true, id: shiftId });
+  } catch (error) {
+    console.error("Delete shift error:", error);
+    res.status(500).json({ error: "Failed to delete shift" });
   }
 });
 
@@ -228,14 +278,19 @@ router.post("/:circleId/handoffs", async (req: AuthRequest, res) => {
       return res.status(403).json({ error: "Insufficient permissions to post handoff notes" });
     }
 
-    if (!summary) {
+    if (!summary || !String(summary).trim()) {
       return res.status(400).json({ error: "summary is required" });
+    }
+
+    const normalizedMood = String(mood || "GOOD").toUpperCase();
+    if (!VALID_MOODS.includes(normalizedMood as any)) {
+      return res.status(400).json({ error: `mood must be one of ${VALID_MOODS.join(", ")}` });
     }
 
     const note = await prisma.handoffNote.create({
       data: {
         summary: String(summary).trim(),
-        mood: mood || "GOOD",
+        mood: normalizedMood,
         circleId,
         authorId: req.userId!,
       },
