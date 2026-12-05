@@ -1,0 +1,67 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String         @id @default(cuid())
+  email          String         @unique
+  name           String
+  passwordHash   String
+  createdAt      DateTime       @default(now())
+  memberships    CircleMember[]
+  assignedShifts CareShift[]    @relation("AssignedUser")
+  handoffNotes   HandoffNote[]
+}
+
+model CareCircle {
+  id                String         @id @default(cuid())
+  name              String
+  careRecipientName String
+  inviteCode        String         @unique
+  createdAt         DateTime       @default(now())
+  members           CircleMember[]
+  shifts            CareShift[]
+  handoffNotes      HandoffNote[]
+}
+
+model CircleMember {
+  id       String     @id @default(cuid())
+  role     String     @default("MEMBER") // COORDINATOR | MEMBER | VIEWER
+  joinedAt DateTime   @default(now())
+  userId   String
+  circleId String
+  user     User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  circle   CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, circleId])
+}
+
+model CareShift {
+  id          String     @id @default(cuid())
+  title       String
+  category    String     @default("SHIFT") // SHIFT | MEDICATION | APPOINTMENT | ERRAND
+  scheduledAt DateTime
+  status      String     @default("SCHEDULED") // SCHEDULED | COMPLETED | MISSED
+  notes       String?
+  createdAt   DateTime   @default(now())
+  circleId    String
+  assigneeId  String?
+  circle      CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  assignee    User?      @relation("AssignedUser", fields: [assigneeId], references: [id], onDelete: SetNull)
+}
+
+model HandoffNote {
+  id        String     @id @default(cuid())
+  summary   String
+  mood      String?    // GOOD | FAIR | NEEDS_ATTENTION
+  createdAt DateTime   @default(now())
+  circleId  String
+  authorId  String
+  circle    CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  author    User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+}
