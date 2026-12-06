@@ -11,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { router } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import {
   api,
   getActiveCircleId,
@@ -18,13 +19,10 @@ import {
   ShiftCategory,
   TodayResponse,
 } from "../lib/api";
+import { CATEGORY_META, COLORS, getInitials } from "../lib/theme";
 
-const CATEGORIES: { key: ShiftCategory; label: string; color: string; bg: string }[] = [
-  { key: "MEDICATION", label: "Medication", color: "#B91C1C", bg: "#FEE2E2" },
-  { key: "SHIFT", label: "Care Shift", color: "#0369A1", bg: "#E0F2FE" },
-  { key: "APPOINTMENT", label: "Appointment", color: "#6D28D9", bg: "#EDE9FE" },
-  { key: "ERRAND", label: "Errand", color: "#B45309", bg: "#FEF3C7" },
-];
+const CATEGORY_KEYS: ShiftCategory[] = ["MEDICATION", "SHIFT", "APPOINTMENT", "ERRAND"];
+const TIME_PRESETS = ["08:00", "12:00", "18:00", "20:00"];
 
 function buildScheduledIso(timeText: string): string {
   const now = new Date();
@@ -84,19 +82,25 @@ export default function AddShiftModal() {
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.label}>Category</Text>
-        <View style={styles.pillRow}>
-          {CATEGORIES.map((cat) => {
-            const active = category === cat.key;
+        <View style={styles.catGrid}>
+          {CATEGORY_KEYS.map((key) => {
+            const cat = CATEGORY_META[key];
+            const active = category === key;
             return (
               <Pressable
-                key={cat.key}
-                onPress={() => setCategory(cat.key)}
+                key={key}
+                onPress={() => setCategory(key)}
                 style={[
-                  styles.pill,
-                  active ? { backgroundColor: cat.bg, borderColor: cat.color } : styles.pillInactive,
+                  styles.catCard,
+                  active ? { backgroundColor: cat.bg, borderColor: cat.color } : styles.catCardInactive,
                 ]}
               >
-                <Text style={[styles.pillText, { color: active ? cat.color : "#475569" }]}>
+                <Ionicons
+                  name={cat.icon}
+                  size={18}
+                  color={active ? cat.color : COLORS.textSecondary}
+                />
+                <Text style={[styles.catLabel, { color: active ? cat.color : COLORS.textPrimary }]}>
                   {cat.label}
                 </Text>
               </Pressable>
@@ -108,21 +112,40 @@ export default function AddShiftModal() {
         <TextInput
           style={styles.input}
           placeholder="e.g., Evening blood pressure medication"
+          placeholderTextColor={COLORS.textMuted}
           value={title}
           onChangeText={setTitle}
         />
 
-        <Text style={styles.label}>Scheduled Time (24h HH:MM)</Text>
-        <TextInput
-          style={[styles.input, { width: 120, fontWeight: "700" }]}
-          placeholder="20:00"
-          value={timeText}
-          onChangeText={setTimeText}
-          maxLength={5}
-        />
+        <Text style={styles.label}>Scheduled Time</Text>
+        <View style={styles.timeRow}>
+          <TextInput
+            style={[styles.input, styles.timeInput]}
+            placeholder="20:00"
+            value={timeText}
+            onChangeText={setTimeText}
+            maxLength={5}
+          />
+          <View style={styles.presetRow}>
+            {TIME_PRESETS.map((preset) => {
+              const active = timeText === preset;
+              return (
+                <Pressable
+                  key={preset}
+                  onPress={() => setTimeText(preset)}
+                  style={[styles.presetChip, active && styles.presetChipActive]}
+                >
+                  <Text style={[styles.presetText, active && styles.presetTextActive]}>
+                    {preset}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
 
         <Text style={styles.label}>Assign to Family Member</Text>
-        <View style={styles.pillRow}>
+        <View style={styles.memberRow}>
           {circleData?.circle.members.map((m) => {
             const selected = assigneeId === m.user.id;
             return (
@@ -131,18 +154,24 @@ export default function AddShiftModal() {
                 onPress={() => setAssigneeId(m.user.id)}
                 style={[styles.memberChip, selected && styles.memberChipActive]}
               >
+                <View style={[styles.avatar, selected && styles.avatarActive]}>
+                  <Text style={[styles.avatarText, selected && styles.avatarTextActive]}>
+                    {getInitials(m.user.name)}
+                  </Text>
+                </View>
                 <Text style={[styles.memberText, selected && styles.memberTextActive]}>
-                  @{m.user.name}
+                  {m.user.name}
                 </Text>
               </Pressable>
             );
           })}
         </View>
 
-        <Text style={styles.label}>Optional Instructions</Text>
+        <Text style={styles.label}>Care Instructions (Optional)</Text>
         <TextInput
-          style={[styles.input, { minHeight: 72, textAlignVertical: "top" }]}
-          placeholder="Dosage notes, clinic address, or meal instructions..."
+          style={[styles.input, { minHeight: 76, textAlignVertical: "top" }]}
+          placeholder="Dosage instructions, clinic details, or meal notes..."
+          placeholderTextColor={COLORS.textMuted}
           value={notes}
           onChangeText={setNotes}
           multiline
@@ -161,40 +190,78 @@ export default function AddShiftModal() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#F8FAFC" },
-  content: { padding: 20, gap: 12 },
-  label: { color: "#334155", fontSize: 13, fontWeight: "700", marginTop: 4 },
-  pillRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
-  pillInactive: { backgroundColor: "#FFFFFF", borderColor: "#CBD5E1" },
-  pillText: { fontSize: 13, fontWeight: "700" },
+  container: { flex: 1, backgroundColor: COLORS.canvas },
+  content: { padding: 20, gap: 12, paddingBottom: 36 },
+  label: { color: COLORS.textPrimary, fontSize: 13, fontWeight: "800", marginTop: 4 },
+  catGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  catCard: {
+    width: "48%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderWidth: 1.5,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  catCardInactive: { backgroundColor: COLORS.surface, borderColor: COLORS.border },
+  catLabel: { fontSize: 13, fontWeight: "700" },
   input: {
-    backgroundColor: "#FFFFFF",
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: "#CBD5E1",
-    borderRadius: 10,
+    borderColor: COLORS.borderStrong,
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 15,
-    color: "#0F172A",
+    color: COLORS.textPrimary,
   },
-  memberChip: {
-    backgroundColor: "#FFFFFF",
+  timeRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
+  timeInput: { width: 84, textAlign: "center", fontWeight: "800" },
+  presetRow: { flexDirection: "row", gap: 6, flexWrap: "wrap" },
+  presetChip: {
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: "#CBD5E1",
+    borderColor: COLORS.borderStrong,
     borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+  },
+  presetChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  presetText: { color: COLORS.textSecondary, fontSize: 12, fontWeight: "700" },
+  presetTextActive: { color: "#FFFFFF" },
+  memberRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  memberChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-  memberChipActive: { backgroundColor: "#0F172A", borderColor: "#0F172A" },
-  memberText: { color: "#334155", fontSize: 13, fontWeight: "700" },
+  memberChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  avatar: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: COLORS.canvas,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  avatarActive: { backgroundColor: COLORS.accent },
+  avatarText: { color: COLORS.textPrimary, fontSize: 10, fontWeight: "800" },
+  avatarTextActive: { color: "#FFFFFF" },
+  memberText: { color: COLORS.textPrimary, fontSize: 13, fontWeight: "700" },
   memberTextActive: { color: "#FFFFFF" },
   saveBtn: {
-    backgroundColor: "#0F172A",
-    borderRadius: 12,
+    backgroundColor: COLORS.primary,
+    borderRadius: 14,
     paddingVertical: 15,
     alignItems: "center",
     marginTop: 12,
   },
-  saveBtnText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
+  saveBtnText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
 });

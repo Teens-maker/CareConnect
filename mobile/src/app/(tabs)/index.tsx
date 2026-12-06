@@ -19,30 +19,32 @@ import {
   getActiveCircleId,
   getSession,
   setActiveCircleId,
-  ShiftCategory,
   TodayResponse,
+  User,
 } from "../../lib/api";
-
-const CATEGORIES: Record<ShiftCategory, { label: string; color: string; bg: string }> = {
-  MEDICATION: { label: "Medication", color: "#B91C1C", bg: "#FEE2E2" },
-  SHIFT: { label: "Care Shift", color: "#0369A1", bg: "#E0F2FE" },
-  APPOINTMENT: { label: "Appt", color: "#6D28D9", bg: "#EDE9FE" },
-  ERRAND: { label: "Errand", color: "#B45309", bg: "#FEF3C7" },
-};
+import {
+  CATEGORY_META,
+  COLORS,
+  getGreeting,
+  getInitials,
+  MOOD_META,
+} from "../../lib/theme";
 
 export default function TodayTabScreen() {
   const [data, setData] = useState<TodayResponse | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<"ALL" | "UPCOMING" | "DONE">("ALL");
 
   const loadToday = useCallback(async () => {
     try {
-      const { token } = await getSession();
+      const { token, user } = await getSession();
       if (!token) {
         router.replace("/auth");
         return;
       }
+      setCurrentUser(user);
 
       let circleId = await getActiveCircleId();
       if (!circleId) {
@@ -109,7 +111,7 @@ export default function TodayTabScreen() {
   if (loading) {
     return (
       <SafeAreaView style={styles.centered}>
-        <ActivityIndicator size="large" color="#0F172A" />
+        <ActivityIndicator size="large" color={COLORS.primary} />
       </SafeAreaView>
     );
   }
@@ -118,12 +120,16 @@ export default function TodayTabScreen() {
 
   const totalShifts = data.circle.shifts.length;
   const completedShifts = data.circle.shifts.filter((s) => s.status === "COMPLETED").length;
+  const progressPct = totalShifts === 0 ? 0 : Math.round((completedShifts / totalShifts) * 100);
 
   const filteredShifts = data.circle.shifts.filter((s) => {
     if (filter === "UPCOMING") return s.status !== "COMPLETED";
     if (filter === "DONE") return s.status === "COMPLETED";
     return true;
   });
+
+  const latestNote = data.circle.handoffNotes[0];
+  const latestMood = latestNote ? MOOD_META[latestNote.mood || "GOOD"] || MOOD_META.GOOD : null;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -139,61 +145,96 @@ export default function TodayTabScreen() {
           />
         }
       >
-        {/* Summary Hero Card */}
+        {/* Top Greeting & Care Recipient Hero */}
         <View style={styles.heroCard}>
-          <Text style={styles.heroBadge}>{data.circle.name.toUpperCase()}</Text>
-          <Text style={styles.heroTitle}>Care for {data.circle.careRecipientName}</Text>
-          <Text style={styles.heroProgress}>
-            {completedShifts} of {totalShifts} responsibilities completed today
-          </Text>
+          <View style={styles.heroTop}>
+            <View>
+              <Text style={styles.greetingText}>
+                {getGreeting()}, {currentUser?.name?.split(" ")[0] || "Family"}
+              </Text>
+              <Text style={styles.heroTitle}>{data.circle.careRecipientName}</Text>
+            </View>
+            <View style={styles.circlePill}>
+              <Ionicons name="shield-checkmark" size={13} color={COLORS.accentLight} />
+              <Text style={styles.circlePillText}>{data.circle.name}</Text>
+            </View>
+          </View>
+
+          {/* Daily Completion Progress Bar */}
+          <View style={styles.progressSection}>
+            <View style={styles.progressLabels}>
+              <Text style={styles.progressLabel}>Daily Care Progress</Text>
+              <Text style={styles.progressValue}>
+                {completedShifts}/{totalShifts} ({progressPct}%)
+              </Text>
+            </View>
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+            </View>
+          </View>
         </View>
 
-        {/* Latest Handoff Banner (Tap to jump to Handoffs tab) */}
-        {data.circle.handoffNotes.length > 0 && (
+        {/* Latest Handoff Pulse Card */}
+        {latestNote && latestMood && (
           <Pressable
-            style={styles.latestNoteBanner}
+            style={[styles.handoffBanner, { borderLeftColor: latestMood.color }]}
             onPress={() => router.push("/(tabs)/handoffs")}
           >
-            <View style={styles.bannerTop}>
-              <Text style={styles.bannerLabel}>LATEST HANDOFF NOTE</Text>
-              <Text style={styles.bannerLink}>View All →</Text>
+            <View style={styles.bannerHeader}>
+              <View style={styles.bannerTitleGroup}>
+                <Ionicons name={latestMood.icon} size={15} color={latestMood.color} />
+                <Text style={[styles.bannerStatus, { color: latestMood.color }]}>
+                  Latest Update • {latestMood.label}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
             </View>
-            <Text style={styles.bannerText} numberOfLines={2}>
-              {data.circle.handoffNotes[0].author.name}: {data.circle.handoffNotes[0].summary}
+            <Text style={styles.bannerSummary} numberOfLines={2}>
+              <Text style={styles.bannerAuthor}>{latestNote.author.name}: </Text>
+              {latestNote.summary}
             </Text>
           </Pressable>
         )}
 
-        {/* Filter Pills */}
-        <View style={styles.filterRow}>
+        {/* Segmented Filter Control */}
+        <View style={styles.segmentedBar}>
           {(["ALL", "UPCOMING", "DONE"] as const).map((tab) => {
             const active = filter === tab;
+            const label =
+              tab === "ALL"
+                ? `All (${totalShifts})`
+                : tab === "UPCOMING"
+                ? `Pending (${totalShifts - completedShifts})`
+                : `Done (${completedShifts})`;
             return (
               <Pressable
                 key={tab}
                 onPress={() => setFilter(tab)}
-                style={[styles.filterPill, active && styles.filterPillActive]}
+                style={[styles.segmentBtn, active && styles.segmentBtnActive]}
               >
-                <Text style={[styles.filterText, active && styles.filterTextActive]}>
-                  {tab === "ALL" ? `All (${totalShifts})` : tab === "UPCOMING" ? "Upcoming" : "Completed"}
+                <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+                  {label}
                 </Text>
               </Pressable>
             );
           })}
         </View>
 
-        {/* Responsibility List */}
+        {/* Responsibility Cards */}
         {filteredShifts.length === 0 ? (
           <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>Nothing here yet</Text>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="calendar-clear-outline" size={28} color={COLORS.accent} />
+            </View>
+            <Text style={styles.emptyTitle}>All clear here</Text>
             <Text style={styles.emptySub}>
-              Tap the + button below to schedule a medication check, care shift, or appointment.
+              Tap the + button in the corner to schedule medication, shifts, or appointments.
             </Text>
           </View>
         ) : (
           filteredShifts.map((shift) => {
             const done = shift.status === "COMPLETED";
-            const catMeta = CATEGORIES[shift.category] || CATEGORIES.SHIFT;
+            const catMeta = CATEGORY_META[shift.category] || CATEGORY_META.SHIFT;
             const timeStr = new Date(shift.scheduledAt).toLocaleTimeString([], {
               hour: "2-digit",
               minute: "2-digit",
@@ -201,28 +242,49 @@ export default function TodayTabScreen() {
 
             return (
               <View key={shift.id} style={[styles.card, done && styles.cardCompleted]}>
-                <View style={styles.cardHeaderRow}>
-                  <View style={styles.badgeGroup}>
-                    <View style={[styles.badge, { backgroundColor: catMeta.bg }]}>
-                      <Text style={[styles.badgeText, { color: catMeta.color }]}>
+                <View style={styles.cardTopRow}>
+                  <View style={styles.metaGroup}>
+                    <View style={[styles.catBadge, { backgroundColor: catMeta.bg }]}>
+                      <Ionicons name={catMeta.icon} size={12} color={catMeta.color} />
+                      <Text style={[styles.catText, { color: catMeta.color }]}>
                         {catMeta.label}
                       </Text>
                     </View>
-                    <Text style={styles.timeTag}>{timeStr}</Text>
+                    <View style={styles.timeBadge}>
+                      <Ionicons name="time-outline" size={12} color={COLORS.textSecondary} />
+                      <Text style={styles.timeText}>{timeStr}</Text>
+                    </View>
                   </View>
-                  <Pressable onPress={() => handleDeleteShift(shift)} hitSlop={8}>
-                    <Ionicons name="close" size={18} color="#94A3B8" />
+
+                  <Pressable onPress={() => handleDeleteShift(shift)} hitSlop={10}>
+                    <Ionicons name="trash-outline" size={16} color={COLORS.textMuted} />
                   </Pressable>
                 </View>
 
-                <Pressable onPress={() => handleToggleShift(shift)} style={styles.shiftBody}>
-                  <Text style={[styles.cardTitle, done && styles.textStrike]}>
-                    {done ? "✓ " : "○ "}
-                    {shift.title}
-                  </Text>
-                  <Text style={styles.cardMeta}>
-                    Assigned to {shift.assignee?.name || "Unassigned"} • {shift.status}
-                  </Text>
+                <Pressable onPress={() => handleToggleShift(shift)} style={styles.taskRow}>
+                  <View style={[styles.checkbox, done && styles.checkboxDone]}>
+                    {done && <Ionicons name="checkmark" size={15} color="#FFFFFF" />}
+                  </View>
+                  <View style={styles.taskContent}>
+                    <Text style={[styles.taskTitle, done && styles.taskTitleDone]}>
+                      {shift.title}
+                    </Text>
+                    {!!shift.notes && (
+                      <Text style={styles.taskNotes} numberOfLines={2}>
+                        {shift.notes}
+                      </Text>
+                    )}
+                    <View style={styles.assigneeFooter}>
+                      <View style={styles.miniAvatar}>
+                        <Text style={styles.miniAvatarText}>
+                          {getInitials(shift.assignee?.name)}
+                        </Text>
+                      </View>
+                      <Text style={styles.assigneeName}>
+                        {shift.assignee?.name || "Unassigned"}
+                      </Text>
+                    </View>
+                  </View>
                 </Pressable>
               </View>
             );
@@ -230,89 +292,191 @@ export default function TodayTabScreen() {
         )}
       </ScrollView>
 
-      {/* Floating Action Button -> Opens Modal Sheet */}
+      {/* Elevated Floating Action Button */}
       <Pressable style={styles.fab} onPress={() => router.push("/add-shift")}>
-        <Ionicons name="add" size={28} color="#FFFFFF" />
+        <Ionicons name="add" size={26} color="#FFFFFF" />
+        <Text style={styles.fabLabel}>Add Task</Text>
       </Pressable>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#F1F5F9" },
-  container: { flex: 1, backgroundColor: "#F1F5F9" },
-  content: { padding: 16, gap: 14, paddingBottom: 96 },
-  heroCard: { backgroundColor: "#0F172A", borderRadius: 16, padding: 18, gap: 4 },
-  heroBadge: { color: "#38BDF8", fontSize: 11, fontWeight: "700", letterSpacing: 1 },
-  heroTitle: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
-  heroProgress: { color: "#CBD5E1", fontSize: 13, marginTop: 2 },
-  latestNoteBanner: {
-    backgroundColor: "#E0F2FE",
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#BAE6FD",
-    gap: 4,
+  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: COLORS.canvas },
+  container: { flex: 1, backgroundColor: COLORS.canvas },
+  content: { padding: 16, gap: 14, paddingBottom: 100 },
+  heroCard: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 20,
+    padding: 20,
+    gap: 16,
+    shadowColor: COLORS.primary,
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 4,
   },
-  bannerTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  bannerLabel: { color: "#0369A1", fontSize: 11, fontWeight: "800", letterSpacing: 0.5 },
-  bannerLink: { color: "#0284C7", fontSize: 12, fontWeight: "700" },
-  bannerText: { color: "#0F172A", fontSize: 13, fontWeight: "500" },
-  filterRow: { flexDirection: "row", gap: 8 },
-  filterPill: {
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#CBD5E1",
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-  },
-  filterPillActive: { backgroundColor: "#0F172A", borderColor: "#0F172A" },
-  filterText: { color: "#475569", fontSize: 13, fontWeight: "700" },
-  filterTextActive: { color: "#FFFFFF" },
-  emptyCard: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 14,
-    padding: 24,
+  heroTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 8 },
+  greetingText: { color: "#94A3B8", fontSize: 13, fontWeight: "600" },
+  heroTitle: { color: "#FFFFFF", fontSize: 23, fontWeight: "800", marginTop: 2 },
+  circlePill: {
+    flexDirection: "row",
     alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    gap: 6,
+    gap: 5,
+    backgroundColor: "rgba(255,255,255,0.1)",
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
-  emptyTitle: { color: "#0F172A", fontSize: 16, fontWeight: "700" },
-  emptySub: { color: "#64748B", fontSize: 13, textAlign: "center", lineHeight: 19 },
-  card: {
-    backgroundColor: "#FFFFFF",
+  circlePillText: { color: COLORS.accentLight, fontSize: 11, fontWeight: "700" },
+  progressSection: { gap: 6 },
+  progressLabels: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  progressLabel: { color: "#CBD5E1", fontSize: 12, fontWeight: "600" },
+  progressValue: { color: "#5EEAD4", fontSize: 12, fontWeight: "800" },
+  progressTrack: {
+    height: 8,
+    backgroundColor: "rgba(255,255,255,0.14)",
+    borderRadius: 999,
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    backgroundColor: COLORS.accent,
+    borderRadius: 999,
+  },
+  handoffBanner: {
+    backgroundColor: COLORS.surface,
     borderRadius: 14,
     padding: 14,
     borderWidth: 1,
-    borderColor: "#E2E8F0",
-    gap: 6,
+    borderColor: COLORS.border,
+    borderLeftWidth: 4,
+    gap: 4,
   },
-  cardCompleted: { backgroundColor: "#F8FAFC", borderColor: "#CBD5E1" },
-  cardHeaderRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  badgeGroup: { flexDirection: "row", alignItems: "center", gap: 8 },
-  badge: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 },
-  badgeText: { fontSize: 11, fontWeight: "700" },
-  timeTag: { color: "#0F172A", fontSize: 12, fontWeight: "700" },
-  shiftBody: { gap: 3 },
-  cardTitle: { color: "#0F172A", fontSize: 15, fontWeight: "600" },
-  textStrike: { textDecorationLine: "line-through", color: "#64748B" },
-  cardMeta: { color: "#64748B", fontSize: 12, fontWeight: "500" },
-  fab: {
-    position: "absolute",
-    right: 20,
-    bottom: 20,
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: "#0F172A",
+  bannerHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  bannerTitleGroup: { flexDirection: "row", alignItems: "center", gap: 6 },
+  bannerStatus: { fontSize: 12, fontWeight: "700" },
+  bannerSummary: { color: COLORS.textSecondary, fontSize: 13, lineHeight: 19 },
+  bannerAuthor: { color: COLORS.textPrimary, fontWeight: "700" },
+  segmentedBar: {
+    flexDirection: "row",
+    backgroundColor: "#E2E8F0",
+    borderRadius: 12,
+    padding: 4,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 9,
+    alignItems: "center",
+  },
+  segmentBtnActive: {
+    backgroundColor: COLORS.surface,
+    shadowColor: "#000",
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
+  },
+  segmentText: { color: COLORS.textSecondary, fontSize: 12, fontWeight: "700" },
+  segmentTextActive: { color: COLORS.textPrimary },
+  emptyCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    padding: 28,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 8,
+  },
+  emptyIconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: COLORS.accentLight,
     justifyContent: "center",
     alignItems: "center",
-    elevation: 5,
-    shadowColor: "#0F172A",
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 4 },
+    marginBottom: 4,
   },
+  emptyTitle: { color: COLORS.textPrimary, fontSize: 16, fontWeight: "700" },
+  emptySub: { color: COLORS.textSecondary, fontSize: 13, textAlign: "center", lineHeight: 19 },
+  card: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 10,
+  },
+  cardCompleted: { backgroundColor: COLORS.surfaceMuted, opacity: 0.85 },
+  cardTopRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  metaGroup: { flexDirection: "row", alignItems: "center", gap: 8 },
+  catBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  catText: { fontSize: 11, fontWeight: "700" },
+  timeBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: COLORS.canvas,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  timeText: { color: COLORS.textPrimary, fontSize: 12, fontWeight: "700" },
+  taskRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
+  checkbox: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: COLORS.borderStrong,
+    justifyContent: "center",
+    alignItems: "center",
+    marginTop: 1,
+  },
+  checkboxDone: {
+    backgroundColor: COLORS.accent,
+    borderColor: COLORS.accent,
+  },
+  taskContent: { flex: 1, gap: 4 },
+  taskTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: "700", lineHeight: 21 },
+  taskTitleDone: { textDecorationLine: "line-through", color: COLORS.textMuted },
+  taskNotes: { color: COLORS.textSecondary, fontSize: 13, lineHeight: 18 },
+  assigneeFooter: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 },
+  miniAvatar: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: COLORS.primarySoft,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  miniAvatarText: { color: "#FFFFFF", fontSize: 9, fontWeight: "800" },
+  assigneeName: { color: COLORS.textSecondary, fontSize: 12, fontWeight: "600" },
+  fab: {
+    position: "absolute",
+    right: 18,
+    bottom: 18,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: COLORS.primary,
+    borderRadius: 999,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    elevation: 6,
+    shadowColor: COLORS.primary,
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 5 },
+  },
+  fabLabel: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
 });

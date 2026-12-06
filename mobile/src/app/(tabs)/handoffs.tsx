@@ -12,13 +12,11 @@ import {
   View,
 } from "react-native";
 import { useFocusEffect } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { api, getActiveCircleId, HandoffMood, TodayResponse } from "../../lib/api";
+import { COLORS, getInitials, MOOD_META } from "../../lib/theme";
 
-const MOODS: { key: HandoffMood; label: string; color: string; bg: string }[] = [
-  { key: "GOOD", label: "Doing Well", color: "#15803D", bg: "#DCFCE7" },
-  { key: "FAIR", label: "Fair / Tired", color: "#B45309", bg: "#FEF3C7" },
-  { key: "NEEDS_ATTENTION", label: "Needs Attention", color: "#B91C1C", bg: "#FEE2E2" },
-];
+const MOOD_KEYS: HandoffMood[] = ["GOOD", "FAIR", "NEEDS_ATTENTION"];
 
 export default function HandoffsTabScreen() {
   const [data, setData] = useState<TodayResponse | null>(null);
@@ -26,6 +24,7 @@ export default function HandoffsTabScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [summary, setSummary] = useState("");
   const [selectedMood, setSelectedMood] = useState<HandoffMood>("GOOD");
+  const [moodFilter, setMoodFilter] = useState<"ALL" | HandoffMood>("ALL");
   const [submitting, setSubmitting] = useState(false);
 
   const loadNotes = useCallback(async () => {
@@ -65,10 +64,14 @@ export default function HandoffsTabScreen() {
   if (loading) {
     return (
       <SafeAreaView style={styles.centered}>
-        <ActivityIndicator size="large" color="#0F172A" />
+        <ActivityIndicator size="large" color={COLORS.primary} />
       </SafeAreaView>
     );
   }
+
+  const filteredNotes = (data?.circle.handoffNotes || []).filter((n) =>
+    moodFilter === "ALL" ? true : (n.mood || "GOOD") === moodFilter
+  );
 
   return (
     <SafeAreaView style={styles.container}>
@@ -84,21 +87,24 @@ export default function HandoffsTabScreen() {
           />
         }
       >
+        {/* Shift Update Composer */}
         <View style={styles.composerCard}>
           <Text style={styles.composerTitle}>Log Shift Handoff Update</Text>
           <View style={styles.pillRow}>
-            {MOODS.map((m) => {
-              const active = selectedMood === m.key;
+            {MOOD_KEYS.map((key) => {
+              const m = MOOD_META[key];
+              const active = selectedMood === key;
               return (
                 <Pressable
-                  key={m.key}
-                  onPress={() => setSelectedMood(m.key)}
+                  key={key}
+                  onPress={() => setSelectedMood(key)}
                   style={[
                     styles.pill,
                     active ? { backgroundColor: m.bg, borderColor: m.color } : styles.pillInactive,
                   ]}
                 >
-                  <Text style={[styles.pillText, { color: active ? m.color : "#475569" }]}>
+                  <Ionicons name={m.icon} size={14} color={active ? m.color : COLORS.textSecondary} />
+                  <Text style={[styles.pillText, { color: active ? m.color : COLORS.textSecondary }]}>
                     {m.label}
                   </Text>
                 </Pressable>
@@ -108,90 +114,185 @@ export default function HandoffsTabScreen() {
 
           <TextInput
             style={styles.input}
-            placeholder="Share vitals, meals, mood, or reminders for the next family member..."
+            placeholder="Share vitals, meals, mood, or instructions for the next family member..."
+            placeholderTextColor={COLORS.textMuted}
             value={summary}
             onChangeText={setSummary}
             multiline
           />
 
           <Pressable style={styles.postBtn} onPress={handlePost} disabled={submitting}>
-            <Text style={styles.postBtnText}>{submitting ? "Posting..." : "Post Update"}</Text>
+            <Ionicons name="send" size={15} color="#FFFFFF" />
+            <Text style={styles.postBtnText}>{submitting ? "Posting..." : "Post Care Update"}</Text>
           </Pressable>
         </View>
 
-        <Text style={styles.sectionTitle}>Recent Family Logs</Text>
-        {data?.circle.handoffNotes.map((note) => {
-          const moodMeta = MOODS.find((m) => m.key === note.mood) || MOODS[0];
-          return (
-            <View key={note.id} style={styles.card}>
-              <View style={styles.cardTop}>
-                <Text style={styles.cardAuthor}>
-                  {note.author.name} •{" "}
-                  {new Date(note.createdAt).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </Text>
-                <View style={[styles.badge, { backgroundColor: moodMeta.bg }]}>
-                  <Text style={[styles.badgeText, { color: moodMeta.color }]}>{moodMeta.label}</Text>
+        {/* Filter Chips */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
+          <Pressable
+            onPress={() => setMoodFilter("ALL")}
+            style={[styles.filterChip, moodFilter === "ALL" && styles.filterChipActive]}
+          >
+            <Text style={[styles.filterText, moodFilter === "ALL" && styles.filterTextActive]}>
+              All Logs ({data?.circle.handoffNotes.length || 0})
+            </Text>
+          </Pressable>
+          {MOOD_KEYS.map((key) => {
+            const m = MOOD_META[key];
+            const active = moodFilter === key;
+            return (
+              <Pressable
+                key={key}
+                onPress={() => setMoodFilter(key)}
+                style={[styles.filterChip, active && styles.filterChipActive]}
+              >
+                <Text style={[styles.filterText, active && styles.filterTextActive]}>{m.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {/* Timeline Feed */}
+        {filteredNotes.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyText}>No handoff logs match this filter.</Text>
+          </View>
+        ) : (
+          filteredNotes.map((note) => {
+            const moodMeta = MOOD_META[note.mood || "GOOD"] || MOOD_META.GOOD;
+            return (
+              <View key={note.id} style={[styles.card, { borderLeftColor: moodMeta.color }]}>
+                <View style={styles.cardTop}>
+                  <View style={styles.authorGroup}>
+                    <View style={styles.avatar}>
+                      <Text style={styles.avatarText}>{getInitials(note.author.name)}</Text>
+                    </View>
+                    <View>
+                      <Text style={styles.cardAuthor}>{note.author.name}</Text>
+                      <Text style={styles.cardTime}>
+                        {new Date(note.createdAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={[styles.badge, { backgroundColor: moodMeta.bg }]}>
+                    <Ionicons name={moodMeta.icon} size={12} color={moodMeta.color} />
+                    <Text style={[styles.badgeText, { color: moodMeta.color }]}>
+                      {moodMeta.label}
+                    </Text>
+                  </View>
                 </View>
+
+                <Text style={styles.cardBody}>{note.summary}</Text>
               </View>
-              <Text style={styles.cardBody}>{note.summary}</Text>
-            </View>
-          );
-        })}
+            );
+          })
+        )}
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#F1F5F9" },
-  container: { flex: 1, backgroundColor: "#F1F5F9" },
+  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: COLORS.canvas },
+  container: { flex: 1, backgroundColor: COLORS.canvas },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
   composerCard: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 16,
+    backgroundColor: COLORS.surface,
+    borderRadius: 18,
     padding: 16,
     borderWidth: 1,
-    borderColor: "#E2E8F0",
-    gap: 10,
+    borderColor: COLORS.border,
+    gap: 12,
   },
-  composerTitle: { color: "#0F172A", fontSize: 16, fontWeight: "700" },
+  composerTitle: { color: COLORS.textPrimary, fontSize: 16, fontWeight: "800" },
   pillRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
-  pillInactive: { backgroundColor: "#F8FAFC", borderColor: "#CBD5E1" },
+  pill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  pillInactive: { backgroundColor: COLORS.surfaceMuted, borderColor: COLORS.borderStrong },
   pillText: { fontSize: 12, fontWeight: "700" },
   input: {
-    backgroundColor: "#F8FAFC",
+    backgroundColor: COLORS.surfaceMuted,
     borderWidth: 1,
-    borderColor: "#CBD5E1",
-    borderRadius: 10,
+    borderColor: COLORS.borderStrong,
+    borderRadius: 12,
     padding: 12,
-    minHeight: 74,
+    minHeight: 78,
     textAlignVertical: "top",
     fontSize: 14,
-    color: "#0F172A",
+    color: COLORS.textPrimary,
   },
   postBtn: {
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    paddingVertical: 12,
+    backgroundColor: COLORS.primary,
+    borderRadius: 12,
+    paddingVertical: 13,
+    flexDirection: "row",
+    justifyContent: "center",
     alignItems: "center",
+    gap: 8,
   },
   postBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
-  sectionTitle: { color: "#334155", fontSize: 15, fontWeight: "700", marginTop: 4 },
-  card: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 14,
-    padding: 14,
+  filterScroll: { gap: 8, paddingVertical: 2 },
+  filterChip: {
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: "#E2E8F0",
-    gap: 6,
+    borderColor: COLORS.borderStrong,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  filterChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  filterText: { color: COLORS.textSecondary, fontSize: 12, fontWeight: "700" },
+  filterTextActive: { color: "#FFFFFF" },
+  emptyCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 14,
+    padding: 20,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  emptyText: { color: COLORS.textSecondary, fontSize: 13 },
+  card: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderLeftWidth: 4,
+    gap: 10,
   },
   cardTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  cardAuthor: { color: "#64748B", fontSize: 12, fontWeight: "600" },
-  badge: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 },
+  authorGroup: { flexDirection: "row", alignItems: "center", gap: 10 },
+  avatar: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: COLORS.primarySoft,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  avatarText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
+  cardAuthor: { color: COLORS.textPrimary, fontSize: 14, fontWeight: "700" },
+  cardTime: { color: COLORS.textMuted, fontSize: 11, fontWeight: "600" },
+  badge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
   badgeText: { fontSize: 11, fontWeight: "700" },
-  cardBody: { color: "#0F172A", fontSize: 14, lineHeight: 20 },
+  cardBody: { color: COLORS.textPrimary, fontSize: 14, lineHeight: 21 },
 });

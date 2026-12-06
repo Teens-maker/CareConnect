@@ -11,7 +11,9 @@ import {
   View,
 } from "react-native";
 import { router, useFocusEffect } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { api, clearSession, getActiveCircleId, TodayResponse } from "../../lib/api";
+import { COLORS, getInitials } from "../../lib/theme";
 
 export default function CircleTabScreen() {
   const [data, setData] = useState<TodayResponse | null>(null);
@@ -51,7 +53,7 @@ export default function CircleTabScreen() {
   if (loading) {
     return (
       <SafeAreaView style={styles.centered}>
-        <ActivityIndicator size="large" color="#0F172A" />
+        <ActivityIndicator size="large" color={COLORS.primary} />
       </SafeAreaView>
     );
   }
@@ -61,28 +63,39 @@ export default function CircleTabScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
+        {/* Digital Family Pass Card */}
         <View style={styles.inviteCard}>
-          <Text style={styles.badge}>PRIVATE FAMILY CIRCLE</Text>
+          <View style={styles.passHeader}>
+            <Text style={styles.badge}>PRIVATE CARE CIRCLE</Text>
+            <Ionicons name="shield-checkmark" size={18} color="#5EEAD4" />
+          </View>
           <Text style={styles.title}>{data.circle.name}</Text>
           <Text style={styles.sub}>Caring for {data.circle.careRecipientName}</Text>
 
           <View style={styles.codeBox}>
             <View>
-              <Text style={styles.codeLabel}>INVITE CODE</Text>
+              <Text style={styles.codeLabel}>FAMILY INVITE CODE</Text>
               <Text style={styles.codeValue}>{data.circle.inviteCode}</Text>
             </View>
             <Pressable style={styles.shareBtn} onPress={handleShareInvite}>
-              <Text style={styles.shareBtnText}>Share Code</Text>
+              <Ionicons name="share-social" size={16} color={COLORS.primary} />
+              <Text style={styles.shareBtnText}>Invite</Text>
             </Pressable>
           </View>
         </View>
 
-        <Text style={styles.sectionTitle}>Family Members ({data.circle.members.length})</Text>
+        {/* Family Roster */}
+        <Text style={styles.sectionTitle}>Family Roster ({data.circle.members.length})</Text>
         {data.circle.members.map((m) => (
           <View key={m.id} style={styles.memberCard}>
-            <View>
-              <Text style={styles.memberName}>{m.user.name}</Text>
-              <Text style={styles.memberEmail}>{m.user.email}</Text>
+            <View style={styles.memberLeft}>
+              <View style={styles.avatar}>
+                <Text style={styles.avatarText}>{getInitials(m.user.name)}</Text>
+              </View>
+              <View>
+                <Text style={styles.memberName}>{m.user.name}</Text>
+                <Text style={styles.memberEmail}>{m.user.email}</Text>
+              </View>
             </View>
             <View style={styles.roleBadge}>
               <Text style={styles.roleText}>{m.role}</Text>
@@ -90,11 +103,14 @@ export default function CircleTabScreen() {
           </View>
         ))}
 
+        {/* Circle Management Actions */}
         <Pressable style={styles.secondaryBtn} onPress={() => router.push("/circle-setup")}>
-          <Text style={styles.secondaryBtnText}>Create or Join Another Care Circle</Text>
+          <Ionicons name="add-circle-outline" size={18} color={COLORS.textPrimary} />
+          <Text style={styles.secondaryBtnText}>Create or Join Another Circle</Text>
         </Pressable>
 
         <Pressable style={styles.logoutBtn} onPress={handleLogout}>
+          <Ionicons name="log-out-outline" size={18} color={COLORS.danger} />
           <Text style={styles.logoutBtnText}>Sign Out</Text>
         </Pressable>
       </ScrollView>
@@ -103,56 +119,96 @@ export default function CircleTabScreen() {
 }
 
 const styles = StyleSheet.create({
-  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#F1F5F9" },
-  container: { flex: 1, backgroundColor: "#F1F5F9" },
+  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: COLORS.canvas },
+  container: { flex: 1, backgroundColor: COLORS.canvas },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
-  inviteCard: { backgroundColor: "#0F172A", borderRadius: 16, padding: 20, gap: 6 },
-  badge: { color: "#38BDF8", fontSize: 11, fontWeight: "700", letterSpacing: 1 },
-  title: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
+  inviteCard: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 20,
+    padding: 20,
+    gap: 6,
+    shadowColor: COLORS.primary,
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 4,
+  },
+  passHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  badge: { color: "#5EEAD4", fontSize: 11, fontWeight: "800", letterSpacing: 1 },
+  title: { color: "#FFFFFF", fontSize: 23, fontWeight: "800" },
   sub: { color: "#CBD5E1", fontSize: 14 },
   codeBox: {
-    marginTop: 10,
-    backgroundColor: "#1E293B",
-    borderRadius: 12,
+    marginTop: 12,
+    backgroundColor: "rgba(255,255,255,0.08)",
+    borderRadius: 14,
     padding: 14,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
   },
-  codeLabel: { color: "#94A3B8", fontSize: 11, fontWeight: "700" },
-  codeValue: { color: "#38BDF8", fontSize: 22, fontWeight: "800", letterSpacing: 2 },
-  shareBtn: { backgroundColor: "#38BDF8", borderRadius: 8, paddingHorizontal: 14, paddingVertical: 10 },
-  shareBtnText: { color: "#0F172A", fontSize: 13, fontWeight: "800" },
-  sectionTitle: { color: "#334155", fontSize: 15, fontWeight: "700", marginTop: 4 },
+  codeLabel: { color: "#94A3B8", fontSize: 10, fontWeight: "700", letterSpacing: 0.8 },
+  codeValue: { color: "#5EEAD4", fontSize: 24, fontWeight: "800", letterSpacing: 3, marginTop: 2 },
+  shareBtn: {
+    backgroundColor: "#5EEAD4",
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  shareBtnText: { color: COLORS.primary, fontSize: 13, fontWeight: "800" },
+  sectionTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: "800", marginTop: 6 },
   memberCard: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 12,
+    backgroundColor: COLORS.surface,
+    borderRadius: 14,
     padding: 14,
     borderWidth: 1,
-    borderColor: "#E2E8F0",
+    borderColor: COLORS.border,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
   },
-  memberName: { color: "#0F172A", fontSize: 15, fontWeight: "700" },
-  memberEmail: { color: "#64748B", fontSize: 12 },
-  roleBadge: { backgroundColor: "#E0F2FE", borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
-  roleText: { color: "#0369A1", fontSize: 11, fontWeight: "700" },
-  secondaryBtn: {
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#CBD5E1",
-    borderRadius: 12,
-    paddingVertical: 14,
+  memberLeft: { flexDirection: "row", alignItems: "center", gap: 12 },
+  avatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: COLORS.primarySoft,
+    justifyContent: "center",
     alignItems: "center",
+  },
+  avatarText: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
+  memberName: { color: COLORS.textPrimary, fontSize: 15, fontWeight: "700" },
+  memberEmail: { color: COLORS.textSecondary, fontSize: 12 },
+  roleBadge: {
+    backgroundColor: COLORS.accentLight,
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  roleText: { color: COLORS.accentText, fontSize: 11, fontWeight: "800" },
+  secondaryBtn: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    borderRadius: 14,
+    paddingVertical: 14,
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 8,
     marginTop: 6,
   },
-  secondaryBtnText: { color: "#0F172A", fontSize: 14, fontWeight: "700" },
+  secondaryBtnText: { color: COLORS.textPrimary, fontSize: 14, fontWeight: "700" },
   logoutBtn: {
-    backgroundColor: "#FEE2E2",
-    borderRadius: 12,
+    backgroundColor: COLORS.dangerBg,
+    borderRadius: 14,
     paddingVertical: 14,
+    flexDirection: "row",
+    justifyContent: "center",
     alignItems: "center",
+    gap: 8,
   },
-  logoutBtnText: { color: "#B91C1C", fontSize: 14, fontWeight: "700" },
+  logoutBtnText: { color: COLORS.danger, fontSize: 14, fontWeight: "700" },
 });
