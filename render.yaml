@@ -1,20 +1,12 @@
-# Render Blueprint: one API service + one PostgreSQL database.
-# In Render: New > Blueprint > pick this repo. Then fill in the secrets marked sync: false.
-# Check Render's current plans and prices before choosing. Frankfurt is Render's
-# closest region to South Africa.
-databases:
-  - name: careconnect-db
-    databaseName: careconnect
-    user: careconnect
-    region: frankfurt
-    plan: basic-256mb
-
+# Render Blueprint: the API on Render's free plan, with the database on Neon (free).
+# Free services sleep after about 15 minutes without use, so the first request after
+# that takes up to a minute. Before launch, change plan to starter so it stays awake.
 services:
   - type: web
     name: careconnect-api
     runtime: node
     region: frankfurt
-    plan: starter
+    plan: free
     rootDir: backend
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
@@ -24,9 +16,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
-        fromDatabase:
-          name: careconnect-db
-          property: connectionString
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: TRUST_PROXY
