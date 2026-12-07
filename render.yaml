@@ -1,0 +1,39 @@
+# Render Blueprint: one API service + one PostgreSQL database.
+# In Render: New > Blueprint > pick this repo. Then fill in the secrets marked sync: false.
+# Check Render's current plans and prices before choosing. Frankfurt is Render's
+# closest region to South Africa.
+databases:
+  - name: careconnect-db
+    databaseName: careconnect
+    user: careconnect
+    region: frankfurt
+    plan: basic-256mb
+
+services:
+  - type: web
+    name: careconnect-api
+    runtime: node
+    region: frankfurt
+    plan: starter
+    rootDir: backend
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: careconnect-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: TRUST_PROXY
+        value: "1"
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: SENTRY_DSN
+        sync: false

@@ -3,35 +3,53 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
 model User {
-  id             String         @id @default(cuid())
-  email          String         @unique
-  name           String
-  passwordHash   String
-  createdAt      DateTime       @default(now())
-  memberships    CircleMember[]
-  assignedShifts CareShift[]    @relation("AssignedUser")
-  handoffNotes   HandoffNote[]
+  id              String          @id @default(cuid())
+  email           String          @unique
+  name            String
+  phone           String? // optional, used for WhatsApp reminders
+  passwordHash    String
+  // Bumped to sign out every device (password change, reset, "sign out everywhere")
+  tokenVersion    Int             @default(0)
+  createdAt       DateTime        @default(now())
+  memberships     CircleMember[]
+  assignedShifts  CareShift[]     @relation("AssignedUser")
+  completedShifts CareShift[]     @relation("CompletedBy")
+  handoffNotes    HandoffNote[]
+  taskEvents      TaskEvent[]
+  passwordResets  PasswordReset[]
+  pushTokens      PushToken[]
 }
 
 model CareCircle {
-  id                String         @id @default(cuid())
-  name              String
-  careRecipientName String
-  inviteCode        String         @unique
-  createdAt         DateTime       @default(now())
-  members           CircleMember[]
-  shifts            CareShift[]
-  handoffNotes      HandoffNote[]
+  id                   String             @id @default(cuid())
+  name                 String
+  careRecipientName    String
+  // What the person being cared for has told the family (language, routines, likes)
+  recipientPreferences String?
+  // What they agreed the circle may see, in their words
+  sharingAgreement     String?
+  // Where they live, so anyone in the circle can get there or tell an ambulance
+  homeAddress          String?
+  // How to find the house: gate colour, landmarks, who has the key
+  homeDirections       String?
+  inviteCode           String             @unique
+  createdAt            DateTime           @default(now())
+  members              CircleMember[]
+  shifts               CareShift[]
+  handoffNotes         HandoffNote[]
+  contacts             EmergencyContact[]
+  invites              CircleInvite[]
+  taskEvents           TaskEvent[]
 }
 
 model CircleMember {
   id       String     @id @default(cuid())
-  role     String     @default("MEMBER") // COORDINATOR | MEMBER | VIEWER
+  role     String     @default("MEMBER") // COORDINATOR | MEMBER (helper) | VIEWER
   joinedAt DateTime   @default(now())
   userId   String
   circleId String
@@ -42,26 +60,104 @@ model CircleMember {
 }
 
 model CareShift {
-  id          String     @id @default(cuid())
-  title       String
-  category    String     @default("SHIFT") // SHIFT | MEDICATION | APPOINTMENT | ERRAND
-  scheduledAt DateTime
-  status      String     @default("SCHEDULED") // SCHEDULED | COMPLETED | MISSED
-  notes       String?
-  createdAt   DateTime   @default(now())
-  circleId    String
-  assigneeId  String?
-  circle      CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
-  assignee    User?      @relation("AssignedUser", fields: [assigneeId], references: [id], onDelete: SetNull)
+  id            String      @id @default(cuid())
+  title         String
+  category      String      @default("SHIFT") // SHIFT | MEDICATION | APPOINTMENT | ERRAND
+  scheduledAt   DateTime
+  status        String      @default("SCHEDULED") // SCHEDULED | COMPLETED
+  // Who has it: UNASSIGNED (nobody), ASKED (assignee asked, not yet accepted), ACCEPTED (assignee said yes)
+  ownership     String      @default("ACCEPTED")
+  notes         String?
+  location      String?
+  revision      Int         @default(0)
+  askedAt       DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime    @default(now())
+  circleId      String
+  assigneeId    String?
+  completedById String?
+  createdById   String?
+  circle        CareCircle  @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  assignee      User?       @relation("AssignedUser", fields: [assigneeId], references: [id], onDelete: SetNull)
+  completedBy   User?       @relation("CompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
+  events        TaskEvent[]
+
+  @@index([circleId, scheduledAt])
+}
+
+// Append-only history of a task: who asked, accepted, declined, finished, or added a note.
+model TaskEvent {
+  id        String     @id @default(cuid())
+  type      String // CREATED | ASKED | ACCEPTED | DECLINED | CLAIMED | RELEASED | COMPLETED | REOPENED | REMINDED | NOTE
+  message   String?
+  createdAt DateTime   @default(now())
+  shiftId   String
+  circleId  String
+  actorId   String
+  shift     CareShift  @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  circle    CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  actor     User       @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@index([shiftId, createdAt])
 }
 
 model HandoffNote {
   id        String     @id @default(cuid())
   summary   String
-  mood      String?    // GOOD | FAIR | NEEDS_ATTENTION
+  mood      String? // GOOD | FAIR | NEEDS_ATTENTION
   createdAt DateTime   @default(now())
   circleId  String
   authorId  String
   circle    CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
   author    User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+}
+
+model EmergencyContact {
+  id            String     @id @default(cuid())
+  name          String
+  phone         String
+  relationship  String?
+  lastCheckedAt DateTime   @default(now())
+  createdAt     DateTime   @default(now())
+  circleId      String
+  circle        CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+}
+
+// A single-use invite for one phone number. The code works once and expires.
+model CircleInvite {
+  id          String     @id @default(cuid())
+  phone       String
+  role        String     @default("MEMBER")
+  code        String     @unique
+  expiresAt   DateTime
+  usedAt      DateTime?
+  createdAt   DateTime   @default(now())
+  circleId    String
+  createdById String
+  circle      CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+}
+
+// A one-time code emailed to reset a password. Only a hash of the code is stored.
+model PasswordReset {
+  id        String    @id @default(cuid())
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int       @default(0)
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+// An Expo push token for one of a user's phones.
+model PushToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  platform  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

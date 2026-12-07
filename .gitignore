@@ -36,3 +36,7 @@ env/
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
+
+# Generated native projects (EAS builds them from app.json)
+/mobile/android/
+/mobile/ios/

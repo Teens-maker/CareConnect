@@ -1,24 +1,34 @@
-﻿import { Request, Response, NextFunction } from "express";
-import jwt from "jsonwebtoken";
-
-const JWT_SECRET = process.env.JWT_SECRET || "careconnect_dev_secret_change_in_prod";
+import { Request, Response, NextFunction } from "express";
+import { prisma } from "../lib/prisma";
+import { verifyToken } from "../lib/tokens";
 
 export interface AuthRequest extends Request {
   userId?: string;
 }
 
-export function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+/**
+ * Checks the sign-in token, and that the account still exists and hasn't been
+ * signed out everywhere since the token was issued.
+ */
+export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return res.status(401).json({ error: "Missing or invalid Authorization header" });
+    return res.status(401).json({ error: "Please sign in again" });
   }
-
-  const token = authHeader.slice(7);
+  let claims: { userId: string; v: number };
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as { userId: string };
-    req.userId = payload.userId;
-    next();
+    claims = verifyToken(authHeader.slice(7));
   } catch {
-    return res.status(401).json({ error: "Invalid or expired token" });
+    return res.status(401).json({ error: "Your session has expired. Please sign in again" });
+  }
+  try {
+    const user = await prisma.user.findUnique({ where: { id: claims.userId }, select: { tokenVersion: true } });
+    if (!user || user.tokenVersion !== claims.v) {
+      return res.status(401).json({ error: "You've been signed out. Please sign in again" });
+    }
+    req.userId = claims.userId;
+    next();
+  } catch (err) {
+    next(err);
   }
 }

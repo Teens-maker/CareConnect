@@ -2,305 +2,366 @@ import { Router } from "express";
 import crypto from "crypto";
 import { prisma } from "../lib/prisma";
 import { requireAuth, AuthRequest } from "../middleware/auth";
+import { requireMember } from "../lib/membership";
+import { fail, HttpError, LIMITS, phoneNumber, requiredText, text, ValidationError } from "../lib/validate";
+import taskRoutes, { SHIFT_INCLUDE } from "./tasks";
+import { notify } from "../lib/push";
 
 const router = Router();
 router.use(requireAuth);
 
-const VALID_CATEGORIES = ["SHIFT", "MEDICATION", "APPOINTMENT", "ERRAND"] as const;
 const VALID_MOODS = ["GOOD", "FAIR", "NEEDS_ATTENTION"] as const;
+const INVITE_TTL_HOURS = 48;
 
-function generateInviteCode(): string {
-  return crypto.randomBytes(3).toString("hex").toUpperCase();
+// 8 characters, no look-alikes (0/O, 1/I/L): about a trillion combinations.
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+function generateCode(): string {
+  let code = "";
+  for (let i = 0; i < 8; i++) code += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+  return code;
 }
 
-// GET /api/circles - List all Care Circles the authenticated user belongs to
+async function uniqueCode(): Promise<string> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = generateCode();
+    const [circle, invite] = await Promise.all([
+      prisma.careCircle.findUnique({ where: { inviteCode: code } }),
+      prisma.circleInvite.findUnique({ where: { code } }),
+    ]);
+    if (!circle && !invite) return code;
+  }
+  throw new Error("Could not generate a unique code");
+}
+
+/** Accepts codes typed with spaces, dashes or lower case. */
+function normalizeCode(value: unknown): string {
+  return requiredText(value, "Invite code", LIMITS.inviteCode).replace(/[\s-]/g, "").toUpperCase();
+}
+
+function readRole(value: unknown): "MEMBER" | "VIEWER" | "COORDINATOR" {
+  const role = String(value || "").toUpperCase();
+  if (role === "MEMBER" || role === "VIEWER" || role === "COORDINATOR") return role;
+  throw new ValidationError("Role must be COORDINATOR, MEMBER or VIEWER");
+}
+
+// Task routes live in tasks.ts
+router.use("/:circleId/shifts", taskRoutes);
+
+// GET /api/circles — circles I belong to
 router.get("/", async (req: AuthRequest, res) => {
   try {
     const memberships = await prisma.circleMember.findMany({
       where: { userId: req.userId! },
-      include: {
-        circle: {
-          include: {
-            _count: { select: { members: true, shifts: true } },
-          },
-        },
-      },
+      include: { circle: { include: { _count: { select: { members: true, shifts: true } } } } },
       orderBy: { joinedAt: "desc" },
     });
-
-    res.json(
-      memberships.map((m) => ({
-        role: m.role,
-        joinedAt: m.joinedAt,
-        ...m.circle,
-      }))
-    );
+    res.json(memberships.map((m) => ({ role: m.role, joinedAt: m.joinedAt, ...m.circle })));
   } catch (error) {
-    console.error("List circles error:", error);
-    res.status(500).json({ error: "Failed to load Care Circles" });
+    fail(res, error, "List circles error", "Failed to load care circles");
   }
 });
 
-// POST /api/circles - Create a new private family Care Circle
+// POST /api/circles — start a circle; the creator becomes coordinator
 router.post("/", async (req: AuthRequest, res) => {
   try {
-    const { name, careRecipientName } = req.body;
-    if (!name || !careRecipientName) {
-      return res.status(400).json({ error: "Circle name and careRecipientName are required" });
-    }
-
+    const name = requiredText(req.body?.name, "Circle name", LIMITS.name);
+    const careRecipientName = requiredText(req.body?.careRecipientName, "Name of the person receiving care", LIMITS.name);
     const circle = await prisma.careCircle.create({
       data: {
-        name: String(name).trim(),
-        careRecipientName: String(careRecipientName).trim(),
-        inviteCode: generateInviteCode(),
-        members: {
-          create: {
-            userId: req.userId!,
-            role: "COORDINATOR",
-          },
-        },
+        name,
+        careRecipientName,
+        inviteCode: await uniqueCode(),
+        members: { create: { userId: req.userId!, role: "COORDINATOR" } },
       },
-      include: {
-        members: { include: { user: { select: { id: true, name: true, email: true } } } },
-      },
+      include: { members: { include: { user: { select: { id: true, name: true, email: true } } } } },
     });
-
     res.status(201).json(circle);
   } catch (error) {
-    console.error("Create circle error:", error);
-    res.status(500).json({ error: "Failed to create Care Circle" });
+    fail(res, error, "Create circle error", "Failed to create care circle");
   }
 });
 
-// POST /api/circles/join - Join an existing Care Circle via 6-character inviteCode
+// POST /api/circles/join — join with a single-use invite code, or the circle's shared code
 router.post("/join", async (req: AuthRequest, res) => {
   try {
-    const { inviteCode } = req.body;
-    if (!inviteCode) {
-      return res.status(400).json({ error: "inviteCode is required" });
+    const code = normalizeCode(req.body?.inviteCode);
+    const me = req.userId!;
+
+    const invite = await prisma.circleInvite.findUnique({ where: { code }, include: { circle: true } });
+    if (invite) {
+      if (invite.usedAt) throw new HttpError(410, "This invite has already been used. Ask for a new one.");
+      if (invite.expiresAt < new Date()) throw new HttpError(410, "This invite has expired. Ask for a new one.");
+      const existing = await prisma.circleMember.findUnique({
+        where: { userId_circleId: { userId: me, circleId: invite.circleId } },
+      });
+      if (existing) return res.status(200).json({ message: "Already a member", circle: invite.circle });
+      await prisma.$transaction([
+        prisma.circleInvite.update({ where: { id: invite.id }, data: { usedAt: new Date() } }),
+        prisma.circleMember.create({ data: { userId: me, circleId: invite.circleId, role: invite.role } }),
+      ]);
+      return res.status(201).json({ message: "Joined care circle", circle: invite.circle });
     }
 
-    const circle = await prisma.careCircle.findUnique({
-      where: { inviteCode: String(inviteCode).trim().toUpperCase() },
+    const circle = await prisma.careCircle.findUnique({ where: { inviteCode: code } });
+    if (!circle) throw new HttpError(404, "That code didn't work. Check it and try again.");
+    const existing = await prisma.circleMember.findUnique({
+      where: { userId_circleId: { userId: me, circleId: circle.id } },
     });
-
-    if (!circle) {
-      return res.status(404).json({ error: "Invalid invite code" });
-    }
-
-    const existingMember = await prisma.circleMember.findUnique({
-      where: { userId_circleId: { userId: req.userId!, circleId: circle.id } },
-    });
-
-    if (existingMember) {
-      return res.status(200).json({ message: "Already a member", circle });
-    }
-
-    await prisma.circleMember.create({
-      data: {
-        userId: req.userId!,
-        circleId: circle.id,
-        role: "MEMBER",
-      },
-    });
-
-    res.status(201).json({ message: "Joined Care Circle", circle });
+    if (existing) return res.status(200).json({ message: "Already a member", circle });
+    await prisma.circleMember.create({ data: { userId: me, circleId: circle.id, role: "MEMBER" } });
+    res.status(201).json({ message: "Joined care circle", circle });
   } catch (error) {
-    console.error("Join circle error:", error);
-    res.status(500).json({ error: "Failed to join Care Circle" });
+    fail(res, error, "Join circle error", "Failed to join care circle");
   }
 });
 
-// GET /api/circles/:circleId/today - Get Today View (members, shifts, latest handoff notes)
+// GET /api/circles/:circleId/today — everything the app shows for a circle
 router.get("/:circleId/today", async (req: AuthRequest, res) => {
   try {
     const circleId = String(req.params.circleId);
+    const membership = await requireMember(req.userId!, circleId);
+    const isCoordinator = membership.role === "COORDINATOR";
 
-    const membership = await prisma.circleMember.findUnique({
-      where: { userId_circleId: { userId: req.userId!, circleId } },
-    });
-    if (!membership) {
-      return res.status(403).json({ error: "You are not a member of this Care Circle" });
-    }
-
+    // Open tasks, plus anything from the last 14 days and the next 60.
+    const from = new Date(Date.now() - 14 * 24 * 3600 * 1000);
+    const to = new Date(Date.now() + 60 * 24 * 3600 * 1000);
     const circle = await prisma.careCircle.findUnique({
       where: { id: circleId },
       include: {
-        members: {
-          include: { user: { select: { id: true, name: true, email: true } } },
-        },
+        members: { include: { user: { select: { id: true, name: true, email: true, phone: true } } } },
         shifts: {
-          orderBy: [{ status: "desc" }, { scheduledAt: "asc" }],
-          include: { assignee: { select: { id: true, name: true } } },
+          where: { OR: [{ status: "SCHEDULED" }, { scheduledAt: { gte: from, lte: to } }] },
+          orderBy: { scheduledAt: "asc" },
+          take: 500,
+          include: SHIFT_INCLUDE,
         },
         handoffNotes: {
           orderBy: { createdAt: "desc" },
-          take: 15,
+          take: 30,
           include: { author: { select: { id: true, name: true } } },
+        },
+        contacts: { orderBy: { createdAt: "asc" } },
+        invites: {
+          where: { usedAt: null, expiresAt: { gt: new Date() } },
+          orderBy: { createdAt: "desc" },
         },
       },
     });
+    if (!circle) throw new HttpError(404, "Care circle not found");
 
-    res.json({ currentUserRole: membership.role, circle });
+    // Only coordinators see the codes of pending invites.
+    const invites = circle.invites.map((i) => ({ ...i, code: isCoordinator ? i.code : undefined }));
+    res.json({ currentUserRole: membership.role, circle: { ...circle, invites } });
   } catch (error) {
-    console.error("Today view error:", error);
-    res.status(500).json({ error: "Failed to load Care Circle Today View" });
+    fail(res, error, "Today view error", "Failed to load care circle");
   }
 });
 
-// POST /api/circles/:circleId/shifts - Add a shift, medication check, appointment, or errand
-router.post("/:circleId/shifts", async (req: AuthRequest, res) => {
+// PUT /api/circles/:circleId/recipient — name, preferences, what they agreed to share, home address
+router.put("/:circleId/recipient", async (req: AuthRequest, res) => {
   try {
     const circleId = String(req.params.circleId);
-    const { title, category, scheduledAt, assigneeId, notes } = req.body;
-
-    const membership = await prisma.circleMember.findUnique({
-      where: { userId_circleId: { userId: req.userId!, circleId } },
-    });
-    if (!membership || membership.role === "VIEWER") {
-      return res.status(403).json({ error: "Insufficient permissions to add shifts" });
+    await requireMember(req.userId!, circleId, "coordinator");
+    const body = req.body ?? {};
+    const data: Record<string, string | null> = {};
+    if ("careRecipientName" in body) data.careRecipientName = requiredText(body.careRecipientName, "Name", LIMITS.name);
+    if ("recipientPreferences" in body) {
+      data.recipientPreferences = text(body.recipientPreferences, "Preferences", { max: 1000, required: false }) ?? null;
     }
-
-    if (!title || !scheduledAt) {
-      return res.status(400).json({ error: "title and scheduledAt (ISO date string) are required" });
+    if ("sharingAgreement" in body) {
+      data.sharingAgreement = text(body.sharingAgreement, "What they agreed to share", { max: 1000, required: false }) ?? null;
     }
-
-    const normalizedCategory = String(category || "SHIFT").toUpperCase();
-    if (!VALID_CATEGORIES.includes(normalizedCategory as any)) {
-      return res.status(400).json({ error: `category must be one of ${VALID_CATEGORIES.join(", ")}` });
+    if ("homeAddress" in body) {
+      data.homeAddress = text(body.homeAddress, "Home address", { max: 200, required: false }) ?? null;
     }
-
-    const parsedDate = new Date(scheduledAt);
-    if (Number.isNaN(parsedDate.getTime())) {
-      return res.status(400).json({ error: "scheduledAt must be a valid ISO date string" });
+    if ("homeDirections" in body) {
+      data.homeDirections = text(body.homeDirections, "How to find the house", { max: 500, required: false }) ?? null;
     }
-
-    const targetAssigneeId = assigneeId ? String(assigneeId) : req.userId!;
-    const assigneeMember = await prisma.circleMember.findUnique({
-      where: { userId_circleId: { userId: targetAssigneeId, circleId } },
-    });
-    if (!assigneeMember) {
-      return res.status(400).json({ error: "Assignee must be a member of this Care Circle" });
-    }
-
-    const shift = await prisma.careShift.create({
-      data: {
-        title: String(title).trim(),
-        category: normalizedCategory,
-        scheduledAt: parsedDate,
-        notes: notes ? String(notes).trim() : null,
-        circleId,
-        assigneeId: targetAssigneeId,
-      },
-      include: { assignee: { select: { id: true, name: true } } },
-    });
-
-    res.status(201).json(shift);
+    const circle = await prisma.careCircle.update({ where: { id: circleId }, data });
+    res.json(circle);
   } catch (error) {
-    console.error("Create shift error:", error);
-    res.status(500).json({ error: "Failed to create shift" });
+    fail(res, error, "Update recipient error", "Failed to save");
   }
 });
 
-// PATCH /api/circles/:circleId/shifts/:shiftId/status - Toggle shift status
-router.patch("/:circleId/shifts/:shiftId/status", async (req: AuthRequest, res) => {
+// PATCH /api/circles/:circleId/members/:memberId — change someone's role
+router.patch("/:circleId/members/:memberId", async (req: AuthRequest, res) => {
   try {
     const circleId = String(req.params.circleId);
-    const shiftId = String(req.params.shiftId);
-    const { status } = req.body;
-
-    const membership = await prisma.circleMember.findUnique({
-      where: { userId_circleId: { userId: req.userId!, circleId } },
-    });
-    if (!membership || membership.role === "VIEWER") {
-      return res.status(403).json({ error: "Insufficient permissions to update shifts" });
+    await requireMember(req.userId!, circleId, "coordinator");
+    const role = readRole(req.body?.role);
+    const member = await prisma.circleMember.findFirst({ where: { id: String(req.params.memberId), circleId } });
+    if (!member) throw new HttpError(404, "Member not found");
+    if (member.role === "COORDINATOR" && role !== "COORDINATOR") {
+      const coordinators = await prisma.circleMember.count({ where: { circleId, role: "COORDINATOR" } });
+      if (coordinators <= 1) throw new HttpError(409, "A circle needs at least one coordinator");
     }
-
-    if (!["SCHEDULED", "COMPLETED", "MISSED"].includes(status)) {
-      return res.status(400).json({ error: "status must be SCHEDULED, COMPLETED, or MISSED" });
-    }
-
-    const existing = await prisma.careShift.findFirst({ where: { id: shiftId, circleId } });
-    if (!existing) {
-      return res.status(404).json({ error: "Shift not found in this Care Circle" });
-    }
-
-    const updated = await prisma.careShift.update({
-      where: { id: shiftId },
-      data: { status },
-      include: { assignee: { select: { id: true, name: true } } },
-    });
-
+    const updated = await prisma.circleMember.update({ where: { id: member.id }, data: { role } });
     res.json(updated);
   } catch (error) {
-    console.error("Update shift status error:", error);
-    res.status(500).json({ error: "Failed to update shift status" });
+    fail(res, error, "Update member error", "Failed to change role");
   }
 });
 
-// DELETE /api/circles/:circleId/shifts/:shiftId - Remove a shift
-router.delete("/:circleId/shifts/:shiftId", async (req: AuthRequest, res) => {
+// DELETE /api/circles/:circleId/members/:memberId — remove someone's access
+router.delete("/:circleId/members/:memberId", async (req: AuthRequest, res) => {
   try {
     const circleId = String(req.params.circleId);
-    const shiftId = String(req.params.shiftId);
-
-    const membership = await prisma.circleMember.findUnique({
-      where: { userId_circleId: { userId: req.userId!, circleId } },
-    });
-    if (!membership || membership.role === "VIEWER") {
-      return res.status(403).json({ error: "Insufficient permissions to delete shifts" });
+    await requireMember(req.userId!, circleId, "coordinator");
+    const member = await prisma.circleMember.findFirst({ where: { id: String(req.params.memberId), circleId } });
+    if (!member) throw new HttpError(404, "Member not found");
+    if (member.role === "COORDINATOR") {
+      const coordinators = await prisma.circleMember.count({ where: { circleId, role: "COORDINATOR" } });
+      if (coordinators <= 1) throw new HttpError(409, "A circle needs at least one coordinator");
     }
-
-    const existing = await prisma.careShift.findFirst({ where: { id: shiftId, circleId } });
-    if (!existing) {
-      return res.status(404).json({ error: "Shift not found in this Care Circle" });
-    }
-
-    await prisma.careShift.delete({ where: { id: shiftId } });
-    res.json({ deleted: true, id: shiftId });
+    await prisma.$transaction([
+      // Their open tasks go back to "nobody has this yet" so nothing is silently dropped.
+      prisma.careShift.updateMany({
+        where: { circleId, assigneeId: member.userId, status: "SCHEDULED" },
+        data: { assigneeId: null, ownership: "UNASSIGNED", askedAt: null, revision: { increment: 1 } },
+      }),
+      prisma.circleMember.delete({ where: { id: member.id } }),
+    ]);
+    res.json({ removed: true });
   } catch (error) {
-    console.error("Delete shift error:", error);
-    res.status(500).json({ error: "Failed to delete shift" });
+    fail(res, error, "Remove member error", "Failed to remove member");
   }
 });
 
-// POST /api/circles/:circleId/handoffs - Post a structured shift handoff note
+// POST /api/circles/:circleId/invites — single-use invite for a phone number
+router.post("/:circleId/invites", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    await requireMember(req.userId!, circleId, "coordinator");
+    const phone = phoneNumber(req.body?.phone);
+    const role = readRole(req.body?.role || "MEMBER");
+    if (role === "COORDINATOR") throw new ValidationError("Invite as a helper or view-only, then change their role");
+    const invite = await prisma.circleInvite.create({
+      data: {
+        phone,
+        role,
+        code: await uniqueCode(),
+        expiresAt: new Date(Date.now() + INVITE_TTL_HOURS * 3600 * 1000),
+        circleId,
+        createdById: req.userId!,
+      },
+    });
+    res.status(201).json(invite);
+  } catch (error) {
+    fail(res, error, "Create invite error", "Failed to create invite");
+  }
+});
+
+// DELETE /api/circles/:circleId/invites/:inviteId — cancel a pending invite
+router.delete("/:circleId/invites/:inviteId", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    await requireMember(req.userId!, circleId, "coordinator");
+    const result = await prisma.circleInvite.deleteMany({ where: { id: String(req.params.inviteId), circleId, usedAt: null } });
+    if (result.count === 0) throw new HttpError(404, "Invite not found");
+    res.json({ deleted: true });
+  } catch (error) {
+    fail(res, error, "Cancel invite error", "Failed to cancel invite");
+  }
+});
+
+// POST /api/circles/:circleId/contacts — add an emergency contact
+router.post("/:circleId/contacts", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    await requireMember(req.userId!, circleId, "write");
+    const contact = await prisma.emergencyContact.create({
+      data: {
+        name: requiredText(req.body?.name, "Name", LIMITS.name),
+        phone: requiredText(req.body?.phone, "Phone number", 30),
+        relationship: text(req.body?.relationship, "Relationship", { max: 60, required: false }) ?? null,
+        circleId,
+      },
+    });
+    res.status(201).json(contact);
+  } catch (error) {
+    fail(res, error, "Create contact error", "Failed to add contact");
+  }
+});
+
+// POST /api/circles/:circleId/contacts/:contactId/checked — someone confirmed the number still works
+router.post("/:circleId/contacts/:contactId/checked", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    await requireMember(req.userId!, circleId, "write");
+    const result = await prisma.emergencyContact.updateMany({
+      where: { id: String(req.params.contactId), circleId },
+      data: { lastCheckedAt: new Date() },
+    });
+    if (result.count === 0) throw new HttpError(404, "Contact not found");
+    res.json({ checked: true });
+  } catch (error) {
+    fail(res, error, "Check contact error", "Failed to update contact");
+  }
+});
+
+// DELETE /api/circles/:circleId/contacts/:contactId
+router.delete("/:circleId/contacts/:contactId", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    await requireMember(req.userId!, circleId, "coordinator");
+    const result = await prisma.emergencyContact.deleteMany({ where: { id: String(req.params.contactId), circleId } });
+    if (result.count === 0) throw new HttpError(404, "Contact not found");
+    res.json({ deleted: true });
+  } catch (error) {
+    fail(res, error, "Delete contact error", "Failed to delete contact");
+  }
+});
+
+// POST /api/circles/:circleId/handoffs — post a care update
 router.post("/:circleId/handoffs", async (req: AuthRequest, res) => {
   try {
     const circleId = String(req.params.circleId);
-    const { summary, mood } = req.body;
-
-    const membership = await prisma.circleMember.findUnique({
-      where: { userId_circleId: { userId: req.userId!, circleId } },
+    await requireMember(req.userId!, circleId, "write");
+    const summary = requiredText(req.body?.summary, "Update", LIMITS.summary);
+    const mood = String(req.body?.mood || "GOOD").toUpperCase();
+    if (!VALID_MOODS.includes(mood as any)) throw new ValidationError(`mood must be one of ${VALID_MOODS.join(", ")}`);
+    const note = await prisma.handoffNote.create({
+      data: { summary, mood, circleId, authorId: req.userId! },
+      include: { author: { select: { id: true, name: true } } },
     });
-    if (!membership || membership.role === "VIEWER") {
-      return res.status(403).json({ error: "Insufficient permissions to post handoff notes" });
-    }
+    res.status(201).json(note);
+  } catch (error) {
+    fail(res, error, "Create handoff error", "Failed to post update");
+  }
+});
 
-    if (!summary || !String(summary).trim()) {
-      return res.status(400).json({ error: "summary is required" });
-    }
-
-    const normalizedMood = String(mood || "GOOD").toUpperCase();
-    if (!VALID_MOODS.includes(normalizedMood as any)) {
-      return res.status(400).json({ error: `mood must be one of ${VALID_MOODS.join(", ")}` });
-    }
-
+// POST /api/circles/:circleId/help — "I need help" from the person's own view.
+// Records an urgent update the whole circle sees. Push notifications come later.
+router.post("/:circleId/help", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    await requireMember(req.userId!, circleId);
+    const circle = await prisma.careCircle.findUniqueOrThrow({ where: { id: circleId } });
+    const detail = text(req.body?.message, "Message", { max: 300, required: false });
     const note = await prisma.handoffNote.create({
       data: {
-        summary: String(summary).trim(),
-        mood: normalizedMood,
+        summary: `${circle.careRecipientName} asked for help${detail ? `: ${detail}` : "."}`,
+        mood: "NEEDS_ATTENTION",
         circleId,
         authorId: req.userId!,
       },
       include: { author: { select: { id: true, name: true } } },
     });
-
+    const members = await prisma.circleMember.findMany({ where: { circleId }, select: { userId: true } });
+    notify(
+      members.map((m) => m.userId).filter((id) => id !== req.userId),
+      {
+        title: "Help requested",
+        body: "Someone in your care circle asked for help. Open CareConnect now.",
+        data: { screen: "care-log", circleId },
+        urgent: true,
+      }
+    );
     res.status(201).json(note);
   } catch (error) {
-    console.error("Create handoff note error:", error);
-    res.status(500).json({ error: "Failed to create handoff note" });
+    fail(res, error, "Help request error", "Failed to send help request");
   }
 });
 

@@ -1,482 +1,610 @@
-import { useCallback, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  Pressable,
-  RefreshControl,
-  SafeAreaView,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { useEffect, useMemo, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import type { CareShift } from "../../lib/api";
+import { openDirections, openWhatsApp, runTaskAction } from "../../lib/actions";
+import { useCircle } from "../../lib/useCircle";
+import { greetingFor, useGreetingLanguage, useSetupHidden } from "../../lib/settings";
+import { dismissPushPrompt, enablePush, pushState, PushState } from "../../lib/notifications";
 import {
-  api,
-  CareShift,
-  clearSession,
-  getActiveCircleId,
-  getSession,
-  setActiveCircleId,
-  TodayResponse,
-  User,
-} from "../../lib/api";
-import {
-  CATEGORY_META,
-  COLORS,
-  getGreeting,
-  getInitials,
-  MOOD_META,
-} from "../../lib/theme";
+  ago,
+  askedMe,
+  canComplete,
+  firstName,
+  isMine,
+  isOpen,
+  isOverdue,
+  isUnassigned,
+  statusLine,
+  waitingOnOther,
+} from "../../lib/tasks";
+import { CATEGORY_META, COLORS, FONTS, formatDay, formatTime, isSameDay, MOOD_META, RADIUS, SPACE, TYPE } from "../../lib/theme";
+import { AddTaskButton, CircleHeader, SyncStatus } from "../../components/CircleHeader";
+import { listCard, openTask, TaskRow } from "../../components/TaskRow";
+import { useToast } from "../../components/Toast";
+import { Avatar, Banner, Button, Card, LoadingScreen, Screen, SectionHeader } from "../../components/ui";
 
-export default function TodayTabScreen() {
-  const [data, setData] = useState<TodayResponse | null>(null);
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [filter, setFilter] = useState<"ALL" | "UPCOMING" | "DONE">("ALL");
+type Hero =
+  | { kind: "answer"; shift: CareShift }
+  | { kind: "waiting"; shift: CareShift }
+  | { kind: "overdue"; shift: CareShift }
+  | { kind: "next"; shift: CareShift }
+  | { kind: "open"; shift: CareShift };
 
-  const loadToday = useCallback(async () => {
-    try {
-      const { token, user } = await getSession();
-      if (!token) {
-        router.replace("/auth");
-        return;
-      }
-      setCurrentUser(user);
+const HERO_LABEL: Record<Hero["kind"], { text: string; icon: keyof typeof Ionicons.glyphMap }> = {
+  answer: { text: "Waiting for your answer", icon: "help-circle-outline" },
+  waiting: { text: "Waiting on an answer", icon: "time-outline" },
+  overdue: { text: "Overdue", icon: "alert-circle-outline" },
+  next: { text: "Next for you", icon: "time-outline" },
+  open: { text: "Nobody has this yet", icon: "hand-left-outline" },
+};
 
-      let circleId = await getActiveCircleId();
-      if (!circleId) {
-        const circles = await api.listCircles();
-        if (circles.length === 0) {
-          router.replace("/circle-setup");
-          return;
-        }
-        circleId = circles[0].id;
-        await setActiveCircleId(circleId);
-      }
+function whenText(iso: string) {
+  const d = new Date(iso);
+  const today = new Date();
+  const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+  const day = isSameDay(d, today) ? "Today" : isSameDay(d, tomorrow) ? "Tomorrow" : formatDay(d);
+  return `${day} ${formatTime(iso)}`;
+}
 
-      const todayData = await api.getToday(circleId);
-      setData(todayData);
-    } catch (err: any) {
-      if (String(err.message).toLowerCase().includes("token")) {
-        await clearSession();
-        router.replace("/auth");
-      } else {
-        Alert.alert("Sync Error", err.message || "Could not load Care Circle");
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+export default function TodayScreen() {
+  const { data, user, loading, refreshing, refresh, reload, error, updatedAt, role, canEdit } = useCircle();
+  const toast = useToast();
+  const [language] = useGreetingLanguage();
+  const meId = user?.id;
+  const [push, setPush] = useState<PushState>("unsupported");
+  const [setupHidden, hideSetup] = useSetupHidden(data?.circle.id);
+
+  // Keep this phone's push token up to date, and offer to turn notifications on once.
+  useEffect(() => {
+    if (!user) return;
+    pushState().then((state) => {
+      setPush(state);
+      if (state === "on") enablePush(false);
+    });
+  }, [user]);
+
+  const view = useMemo(() => {
+    if (!data) return null;
+    const now = new Date();
+    const soon = new Date(now.getTime() + 3 * 24 * 3600 * 1000);
+    const shifts = [...data.circle.shifts].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+    const open = shifts.filter(isOpen);
+    const isToday = (s: CareShift) => isSameDay(new Date(s.scheduledAt), now);
+    const coordinating = role === "COORDINATOR";
+
+    let hero: Hero | null = null;
+    const firstOf = (pred: (s: CareShift) => boolean) => open.find(pred);
+    const answer = firstOf((s) => askedMe(s, meId));
+    const waiting = firstOf(
+      (s) => waitingOnOther(s, meId) && (coordinating || s.createdById === meId) && new Date(s.scheduledAt) <= soon
+    );
+    const overdueMine = firstOf((s) => isMine(s, meId) && isOverdue(s, now));
+    const nextMine = firstOf((s) => isMine(s, meId) && isToday(s) && !isOverdue(s, now));
+    const unassignedSoon = firstOf((s) => isUnassigned(s) && new Date(s.scheduledAt) <= soon);
+    if (answer) hero = { kind: "answer", shift: answer };
+    else if (waiting) hero = { kind: "waiting", shift: waiting };
+    else if (overdueMine) hero = { kind: "overdue", shift: overdueMine };
+    else if (nextMine) hero = { kind: "next", shift: nextMine };
+    else if (unassignedSoon && canEdit) hero = { kind: "open", shift: unassignedSoon };
+
+    const heroId = hero?.shift.id;
+    const overdue = open.filter((s) => isOverdue(s, now) && s.id !== heroId);
+    const today = shifts.filter((s) => isToday(s) && !isOverdue(s, now) && s.id !== heroId && !isUnassigned(s));
+    const unassigned = open.filter((s) => isUnassigned(s) && !isOverdue(s, now) && s.id !== heroId);
+    const needsMe = open.filter((s) => askedMe(s, meId) || (isMine(s, meId) && (isOverdue(s, now) || isToday(s)))).length;
+
+    // Who has accepted work in the next 7 days.
+    const weekEnd = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
+    const counts = new Map<string, { id: string; name: string; count: number }>();
+    for (const m of data.circle.members) {
+      if (m.role !== "VIEWER") counts.set(m.user.id, { id: m.user.id, name: m.user.name, count: 0 });
     }
-  }, []);
-
-  useFocusEffect(
-    useCallback(() => {
-      loadToday();
-    }, [loadToday])
-  );
-
-  async function handleToggleShift(shift: CareShift) {
-    if (!data) return;
-    const nextStatus = shift.status === "COMPLETED" ? "SCHEDULED" : "COMPLETED";
-    try {
-      await api.updateShiftStatus(data.circle.id, shift.id, nextStatus);
-      await loadToday();
-    } catch (err: any) {
-      Alert.alert("Error", err.message || "Could not update shift");
+    for (const s of open) {
+      if (s.ownership === "ACCEPTED" && s.assignee && new Date(s.scheduledAt) <= weekEnd) {
+        const c = counts.get(s.assignee.id);
+        if (c) c.count++;
+      }
     }
-  }
+    const people = [...counts.values()].sort((a, b) => (a.id === meId ? -1 : b.id === meId ? 1 : b.count - a.count));
+    return { hero, overdue, today, unassigned, needsMe, people };
+  }, [data, meId, role, canEdit]);
 
-  async function handleDeleteShift(shift: CareShift) {
-    if (!data) return;
-    Alert.alert("Remove Responsibility", `Delete "${shift.title}"?`, [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete",
-        style: "destructive",
-        onPress: async () => {
-          try {
-            await api.deleteShift(data.circle.id, shift.id);
-            await loadToday();
-          } catch (err: any) {
-            Alert.alert("Error", err.message || "Could not delete shift");
-          }
-        },
-      },
-    ]);
-  }
-
-  if (loading) {
+  if (loading) return <LoadingScreen />;
+  if (!data || !view) {
     return (
-      <SafeAreaView style={styles.centered}>
-        <ActivityIndicator size="large" color={COLORS.primary} />
-      </SafeAreaView>
+      <Screen onRefresh={refresh} refreshing={refreshing}>
+        <Banner tone="attention" text={error?.message ?? "Couldn't load your care circle."} />
+        <Button label="Try again" onPress={reload} />
+      </Screen>
     );
   }
 
-  if (!data) return null;
+  const circleId = data.circle.id;
+  const act = (s: CareShift, action: Parameters<typeof runTaskAction>[2], message?: string) =>
+    runTaskAction(circleId, s, action, { toast, reload, message });
+  const onCheck = (s: CareShift) => act(s, isOpen(s) ? "complete" : "reopen");
+  const { hero } = view;
+  const n = view.needsMe;
+  const headline =
+    n === 0 ? "Nothing needs you right now" : n === 1 ? "1 thing needs you today" : `${n} things need you today`;
+  const latest = data.circle.handoffNotes[0];
+  const latestMood = latest ? MOOD_META[latest.mood ?? "GOOD"] ?? MOOD_META.GOOD : null;
 
-  const totalShifts = data.circle.shifts.length;
-  const completedShifts = data.circle.shifts.filter((s) => s.status === "COMPLETED").length;
-  const progressPct = totalShifts === 0 ? 0 : Math.round((completedShifts / totalShifts) * 100);
+  const isCoordinator = role === "COORDINATOR";
+  const openCircle = (params: Record<string, string>) => router.push({ pathname: "/(tabs)/circle", params });
+  const setupSteps = [
+    { label: "Create the circle", hint: "", done: true, go: () => {} },
+    {
+      label: "Add the first task",
+      hint: "A visit, medicine, an errand or an appointment",
+      done: data.circle.shifts.length > 0,
+      go: () => router.push("/add-shift"),
+    },
+    {
+      label: "Invite family",
+      hint: "Send a code on WhatsApp or SMS",
+      done: data.circle.members.length > 1 || data.circle.invites.length > 0,
+      go: () => openCircle({ invite: "1" }),
+    },
+    {
+      label: `Add ${firstName(data.circle.careRecipientName)}'s home address`,
+      hint: "So everyone can find the house, or tell an ambulance",
+      done: !!data.circle.homeAddress,
+      go: () => openCircle({ home: "1" }),
+    },
+    {
+      label: "Add an emergency contact",
+      hint: "A neighbour, doctor or clinic",
+      done: data.circle.contacts.length > 0,
+      go: () => openCircle({ contact: "1" }),
+    },
+  ];
+  const setupDone = setupSteps.filter((x) => x.done).length;
+  const setup =
+    isCoordinator && setupHidden === false && setupDone < setupSteps.length ? { steps: setupSteps, done: setupDone } : null;
 
-  const filteredShifts = data.circle.shifts.filter((s) => {
-    if (filter === "UPCOMING") return s.status !== "COMPLETED";
-    if (filter === "DONE") return s.status === "COMPLETED";
-    return true;
-  });
+  const quick: { label: string; icon: keyof typeof Ionicons.glyphMap; go: () => void }[] = [
+    ...(isCoordinator ? [{ label: "Invite family", icon: "person-add-outline" as const, go: () => openCircle({ invite: "1" }) }] : []),
+    ...(canEdit ? [{ label: "Post an update", icon: "chatbubble-ellipses-outline" as const, go: () => router.push("/care-log") }] : []),
+    { label: "Join with a code", icon: "key-outline", go: () => router.push({ pathname: "/circle-setup", params: { mode: "join" } }) },
+  ];
 
-  const latestNote = data.circle.handoffNotes[0];
-  const latestMood = latestNote ? MOOD_META[latestNote.mood || "GOOD"] || MOOD_META.GOOD : null;
+  async function remind(s: CareShift) {
+    const name = firstName(s.assignee?.name);
+    await openWhatsApp(
+      s.assignee?.phone,
+      `Hi ${name}, can you help with "${s.title}" for ${data!.circle.careRecipientName} (${whenText(s.scheduledAt)})? Please accept or decline it in CareConnect.`
+    );
+    await act(s, "remind", `Reminder sent to ${name}.`);
+  }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView
-        contentContainerStyle={styles.content}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              loadToday();
-            }}
-          />
-        }
-      >
-        {/* Top Greeting & Care Recipient Hero */}
-        <View style={styles.heroCard}>
-          <View style={styles.heroTop}>
-            <View>
-              <Text style={styles.greetingText}>
-                {getGreeting()}, {currentUser?.name?.split(" ")[0] || "Family"}
-              </Text>
-              <Text style={styles.heroTitle}>{data.circle.careRecipientName}</Text>
-            </View>
-            <View style={styles.circlePill}>
-              <Ionicons name="shield-checkmark" size={13} color={COLORS.accentLight} />
-              <Text style={styles.circlePillText}>{data.circle.name}</Text>
-            </View>
-          </View>
+    <Screen refreshing={refreshing} onRefresh={refresh} footer={canEdit ? <AddTaskButton /> : null}>
+      <CircleHeader recipientName={data.circle.careRecipientName} circleId={circleId} />
 
-          {/* Daily Completion Progress Bar */}
-          <View style={styles.progressSection}>
-            <View style={styles.progressLabels}>
-              <Text style={styles.progressLabel}>Daily Care Progress</Text>
-              <Text style={styles.progressValue}>
-                {completedShifts}/{totalShifts} ({progressPct}%)
-              </Text>
-            </View>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+      {error && (
+        <Banner
+          tone="attention"
+          icon={error.isOffline ? "cloud-offline-outline" : undefined}
+          text={
+            error.isOffline
+              ? `No signal right now. You're seeing what was loaded${updatedAt ? " at " + formatTime(updatedAt.toISOString()) : ""}. Changes need a connection.`
+              : `${error.message} This may be out of date.`
+          }
+        />
+      )}
+
+      <View style={{ marginTop: SPACE.xs, gap: 2 }}>
+        <View style={styles.greetRow}>
+          <Text style={[TYPE.meta, { fontSize: 16, flexShrink: 1 }]}>
+            {greetingFor(language)}, {firstName(user?.name)}
+          </Text>
+          <SyncStatus updatedAt={updatedAt} offline={!!error?.isOffline} />
+        </View>
+        <Text accessibilityRole="header" style={TYPE.display}>
+          {headline}
+        </Text>
+      </View>
+
+      {push === "ask" && (
+        <View style={styles.pushCard}>
+          <Ionicons name="notifications-outline" size={24} color={COLORS.primary} />
+          <View style={{ flex: 1, gap: SPACE.sm }}>
+            <Text style={TYPE.cardTitle}>Know when family needs you</Text>
+            <Text style={TYPE.meta}>Get a notification when you're asked to help or someone asks for help. No care details show on your lock screen.</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: SPACE.sm }}>
+              <Button
+                label="Turn on"
+                onPress={async () => {
+                  const problem = await enablePush(true);
+                  setPush(problem ? "off" : "on");
+                  toast(problem ?? "Notifications are on.");
+                }}
+              />
+              <Button
+                label="Not now"
+                variant="quiet"
+                onPress={() => {
+                  dismissPushPrompt();
+                  setPush("off");
+                }}
+              />
             </View>
           </View>
         </View>
+      )}
 
-        {/* Latest Handoff Pulse Card */}
-        {latestNote && latestMood && (
-          <Pressable
-            style={[styles.handoffBanner, { borderLeftColor: latestMood.color }]}
-            onPress={() => router.push("/(tabs)/handoffs")}
-          >
-            <View style={styles.bannerHeader}>
-              <View style={styles.bannerTitleGroup}>
-                <Ionicons name={latestMood.icon} size={15} color={latestMood.color} />
-                <Text style={[styles.bannerStatus, { color: latestMood.color }]}>
-                  Latest Update • {latestMood.label}
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
-            </View>
-            <Text style={styles.bannerSummary} numberOfLines={2}>
-              <Text style={styles.bannerAuthor}>{latestNote.author.name}: </Text>
-              {latestNote.summary}
+      {hero ? (
+        <View style={styles.hero}>
+          <View style={styles.heroLabelRow}>
+            <Ionicons name={HERO_LABEL[hero.kind].icon} size={16} color={COLORS.onPrimaryMuted} />
+            <Text style={styles.heroLabel}>{HERO_LABEL[hero.kind].text}</Text>
+          </View>
+          <Pressable accessibilityRole="link" onPress={() => openTask(hero.shift)}>
+            <Text style={styles.heroTitle}>
+              {hero.shift.title}, {whenText(hero.shift.scheduledAt)}
             </Text>
           </Pressable>
-        )}
-
-        {/* Segmented Filter Control */}
-        <View style={styles.segmentedBar}>
-          {(["ALL", "UPCOMING", "DONE"] as const).map((tab) => {
-            const active = filter === tab;
-            const label =
-              tab === "ALL"
-                ? `All (${totalShifts})`
-                : tab === "UPCOMING"
-                ? `Pending (${totalShifts - completedShifts})`
-                : `Done (${completedShifts})`;
-            return (
-              <Pressable
-                key={tab}
-                onPress={() => setFilter(tab)}
-                style={[styles.segmentBtn, active && styles.segmentBtnActive]}
-              >
-                <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
+          <Text style={styles.heroMeta}>
+            {hero.kind === "answer"
+              ? `You were asked ${ago(hero.shift.askedAt)}. Say yes, or let the circle know you can't.`
+              : hero.kind === "waiting"
+              ? `You asked ${firstName(hero.shift.assignee?.name)} ${ago(hero.shift.askedAt)}. Not accepted yet, so nobody has this.`
+              : hero.kind === "open"
+                ? `${(CATEGORY_META[hero.shift.category] ?? CATEGORY_META.SHIFT).label}. Nobody has said they'll do it.`
+                : `${(CATEGORY_META[hero.shift.category] ?? CATEGORY_META.SHIFT).label} · ${statusLine(hero.shift, meId)}`}
+          </Text>
+          <View style={styles.heroActions}>
+            {hero.kind === "answer" && (
+              <>
+                <Button label="Accept" icon="checkmark" variant="onPrimary" onPress={() => act(hero.shift, "accept")} />
+                <Button label="Can't do it" variant="outlineOnPrimary" onPress={() => openTask(hero.shift)} />
+              </>
+            )}
+            {hero.kind === "waiting" && (
+              <>
+                <Button label={`Remind ${firstName(hero.shift.assignee?.name)}`} icon="logo-whatsapp" variant="onPrimary" onPress={() => remind(hero.shift)} />
+                <Button label="Ask someone else" variant="outlineOnPrimary" onPress={() => openTask(hero.shift)} />
+              </>
+            )}
+            {(hero.kind === "overdue" || hero.kind === "next") && (
+              <>
+                <Button label="Mark as done" icon="checkmark" variant="onPrimary" onPress={() => act(hero.shift, "complete")} />
+                <Button label="Details" variant="outlineOnPrimary" onPress={() => openTask(hero.shift)} />
+              </>
+            )}
+            {hero.kind === "open" && (
+              <>
+                <Button label="I'll take it" icon="hand-left-outline" variant="onPrimary" onPress={() => act(hero.shift, "claim")} />
+                <Button label="Details" variant="outlineOnPrimary" onPress={() => openTask(hero.shift)} />
+              </>
+            )}
+          </View>
         </View>
+      ) : (
+        <Card style={styles.calm}>
+          <Ionicons name="checkmark-done-outline" size={26} color={COLORS.done} />
+          <View style={{ flex: 1 }}>
+            <Text style={TYPE.cardTitle}>You're up to date</Text>
+            <Text style={TYPE.meta}>Nothing of yours is due, overdue or waiting for an answer.</Text>
+          </View>
+        </Card>
+      )}
 
-        {/* Responsibility Cards */}
-        {filteredShifts.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <View style={styles.emptyIconCircle}>
-              <Ionicons name="calendar-clear-outline" size={28} color={COLORS.accent} />
+      {setup && (
+        <View style={styles.setup}>
+          <View style={styles.setupTop}>
+            <View style={{ flex: 1 }}>
+              <Text style={TYPE.cardTitle}>Get {firstName(data.circle.careRecipientName)}'s circle ready</Text>
+              <Text style={TYPE.meta}>
+                {setup.done} of {setup.steps.length} done
+              </Text>
             </View>
-            <Text style={styles.emptyTitle}>All clear here</Text>
-            <Text style={styles.emptySub}>
-              Tap the + button in the corner to schedule medication, shifts, or appointments.
+            <Button label="Hide" variant="quiet" onPress={hideSetup} />
+          </View>
+          <View style={styles.progressTrack} accessibilityLabel={`${setup.done} of ${setup.steps.length} steps done`}>
+            <View style={[styles.progressFill, { width: `${(setup.done / setup.steps.length) * 100}%` }]} />
+          </View>
+          {setup.steps.filter((step) => !step.done).map((step) => (
+            <Pressable
+              key={step.label}
+              accessibilityRole="button"
+              accessibilityLabel={`${step.label}. ${step.hint}`}
+              onPress={step.go}
+              style={({ pressed }) => [styles.setupRow, pressed && { opacity: 0.7 }]}
+            >
+              <Ionicons name="ellipse-outline" size={24} color={COLORS.borderStrong} />
+              <View style={{ flex: 1 }}>
+                <Text style={TYPE.bodyStrong}>{step.label}</Text>
+                <Text style={TYPE.meta}>{step.hint}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.primary} />
+            </Pressable>
+          ))}
+        </View>
+      )}
+
+      <View style={styles.quickRow}>
+        {quick.map((q) => (
+          <Pressable
+            key={q.label}
+            accessibilityRole="button"
+            accessibilityLabel={q.label}
+            onPress={q.go}
+            style={({ pressed }) => [styles.quick, pressed && { backgroundColor: COLORS.primarySoft }]}
+          >
+            <View style={styles.quickIcon}>
+              <Ionicons name={q.icon} size={22} color={COLORS.primary} />
+            </View>
+            <Text style={styles.quickText}>{q.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      {!!data.circle.homeAddress && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Directions to ${firstName(data.circle.careRecipientName)}'s home, ${data.circle.homeAddress}`}
+          onPress={() => openDirections(data.circle.homeAddress!)}
+          style={({ pressed }) => [styles.homeRow, pressed && { backgroundColor: COLORS.primarySoft }]}
+        >
+          <View style={styles.quickIcon}>
+            <Ionicons name="home" size={20} color={COLORS.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={TYPE.bodyStrong}>{firstName(data.circle.careRecipientName)}'s home</Text>
+            <Text style={TYPE.meta} numberOfLines={1}>
+              {data.circle.homeAddress}
             </Text>
           </View>
-        ) : (
-          filteredShifts.map((shift) => {
-            const done = shift.status === "COMPLETED";
-            const catMeta = CATEGORY_META[shift.category] || CATEGORY_META.SHIFT;
-            const timeStr = new Date(shift.scheduledAt).toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-            });
+          <View style={styles.directions}>
+            <Ionicons name="navigate" size={16} color={COLORS.primary} />
+            <Text style={styles.directionsText}>Directions</Text>
+          </View>
+        </Pressable>
+      )}
 
+      {view.people.length > 0 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: SPACE.sm }}
+          accessibilityLabel="Who is doing what in the next 7 days"
+        >
+          {view.people.map((p) => (
+            <View key={p.id} style={styles.personChip}>
+              <Avatar name={p.name} seed={p.id} size={26} />
+              <Text style={styles.personText}>
+                {p.id === meId ? `You · ${p.count} this week` : `${firstName(p.name)} ${p.count}`}
+              </Text>
+            </View>
+          ))}
+        </ScrollView>
+      )}
+
+      {view.overdue.length > 0 && (
+        <>
+          <SectionHeader title="Overdue" count={view.overdue.length} />
+          {view.overdue.map((s) => {
+            const checkable = canComplete(s, meId, role);
             return (
-              <View key={shift.id} style={[styles.card, done && styles.cardCompleted]}>
-                <View style={styles.cardTopRow}>
-                  <View style={styles.metaGroup}>
-                    <View style={[styles.catBadge, { backgroundColor: catMeta.bg }]}>
-                      <Ionicons name={catMeta.icon} size={12} color={catMeta.color} />
-                      <Text style={[styles.catText, { color: catMeta.color }]}>
-                        {catMeta.label}
-                      </Text>
-                    </View>
-                    <View style={styles.timeBadge}>
-                      <Ionicons name="time-outline" size={12} color={COLORS.textSecondary} />
-                      <Text style={styles.timeText}>{timeStr}</Text>
-                    </View>
-                  </View>
-
-                  <Pressable onPress={() => handleDeleteShift(shift)} hitSlop={10}>
-                    <Ionicons name="trash-outline" size={16} color={COLORS.textMuted} />
-                  </Pressable>
+              <View key={s.id} style={styles.overdueCard}>
+                <View style={styles.overdueIcon}>
+                  <Ionicons name="alert-circle-outline" size={22} color={COLORS.attention} />
                 </View>
-
-                <Pressable onPress={() => handleToggleShift(shift)} style={styles.taskRow}>
-                  <View style={[styles.checkbox, done && styles.checkboxDone]}>
-                    {done && <Ionicons name="checkmark" size={15} color="#FFFFFF" />}
-                  </View>
-                  <View style={styles.taskContent}>
-                    <Text style={[styles.taskTitle, done && styles.taskTitleDone]}>
-                      {shift.title}
-                    </Text>
-                    {!!shift.notes && (
-                      <Text style={styles.taskNotes} numberOfLines={2}>
-                        {shift.notes}
-                      </Text>
-                    )}
-                    <View style={styles.assigneeFooter}>
-                      <View style={styles.miniAvatar}>
-                        <Text style={styles.miniAvatarText}>
-                          {getInitials(shift.assignee?.name)}
-                        </Text>
-                      </View>
-                      <Text style={styles.assigneeName}>
-                        {shift.assignee?.name || "Unassigned"}
-                      </Text>
-                    </View>
-                  </View>
-                </Pressable>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Pressable onPress={() => openTask(s)} accessibilityRole="link">
+                    <Text style={TYPE.cardTitle}>{s.title}</Text>
+                  </Pressable>
+                  <Text style={[TYPE.meta, { color: COLORS.attentionText }]}>
+                    Was due {whenText(s.scheduledAt)} · no completion recorded
+                  </Text>
+                  <Text style={TYPE.meta}>{statusLine(s, meId)}</Text>
+                  {checkable && (
+                    <Button label="Mark as done" onPress={() => act(s, "complete")} style={{ alignSelf: "flex-start", marginTop: SPACE.sm }} />
+                  )}
+                </View>
               </View>
             );
-          })
-        )}
-      </ScrollView>
+          })}
+        </>
+      )}
 
-      {/* Elevated Floating Action Button */}
-      <Pressable style={styles.fab} onPress={() => router.push("/add-shift")}>
-        <Ionicons name="add" size={26} color="#FFFFFF" />
-        <Text style={styles.fabLabel}>Add Task</Text>
-      </Pressable>
-    </SafeAreaView>
+      <SectionHeader
+        title={`Today · ${formatDay(new Date())}`}
+        action={<Button label="Plan" variant="quiet" onPress={() => router.push("/(tabs)/plan")} />}
+      />
+      {view.today.length === 0 ? (
+        <Text style={TYPE.meta}>Nothing else planned for today.</Text>
+      ) : (
+        <View style={listCard.card}>
+          {view.today.map((s, i) => (
+            <TaskRow
+              key={s.id}
+              shift={s}
+              meId={meId}
+              checkable={canComplete(s, meId, role)}
+              onCheck={onCheck}
+              last={i === view.today.length - 1}
+            />
+          ))}
+        </View>
+      )}
+
+      {view.unassigned.length > 0 && (
+        <>
+          <SectionHeader title="Nobody has this yet" count={view.unassigned.length} />
+          {view.unassigned.slice(0, 5).map((s) => (
+            <View key={s.id} style={styles.openCard}>
+              <Pressable onPress={() => openTask(s)} accessibilityRole="link" style={{ gap: 2 }}>
+                <Text style={TYPE.cardTitle}>{s.title}</Text>
+                <Text style={TYPE.meta}>
+                  {whenText(s.scheduledAt)} · {(CATEGORY_META[s.category] ?? CATEGORY_META.SHIFT).label}
+                </Text>
+                {!!s.notes && (
+                  <Text style={TYPE.meta} numberOfLines={1}>
+                    {s.notes}
+                  </Text>
+                )}
+              </Pressable>
+              {canEdit && <Button label="I'll take it" variant="secondary" onPress={() => act(s, "claim")} full />}
+            </View>
+          ))}
+        </>
+      )}
+
+      {latest && latestMood && (
+        <>
+          <SectionHeader title="Latest update" />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityHint="Opens the care log"
+            onPress={() => router.push("/care-log")}
+            style={({ pressed }) => [styles.update, pressed && { opacity: 0.8 }]}
+          >
+            <View style={styles.updateTop}>
+              <Avatar name={latest.author.name} seed={latest.author.id} size={32} />
+              <Text style={[TYPE.bodyStrong, { flex: 1 }]}>{firstName(latest.author.name)}</Text>
+              <View style={[styles.moodPill, { backgroundColor: latestMood.bg }]}>
+                <Ionicons name={latestMood.icon} size={14} color={latestMood.color} />
+                <Text style={[styles.moodText, { color: latestMood.color }]}>{latestMood.label}</Text>
+              </View>
+            </View>
+            <Text style={TYPE.body} numberOfLines={3}>
+              {latest.summary}
+            </Text>
+            <Text style={TYPE.meta}>{ago(latest.createdAt)}</Text>
+          </Pressable>
+        </>
+      )}
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: COLORS.canvas },
-  container: { flex: 1, backgroundColor: COLORS.canvas },
-  content: { padding: 16, gap: 14, paddingBottom: 100 },
-  heroCard: {
-    backgroundColor: COLORS.primary,
-    borderRadius: 20,
-    padding: 20,
-    gap: 16,
-    shadowColor: COLORS.primary,
-    shadowOpacity: 0.18,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 4,
-  },
-  heroTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 8 },
-  greetingText: { color: "#94A3B8", fontSize: 13, fontWeight: "600" },
-  heroTitle: { color: "#FFFFFF", fontSize: 23, fontWeight: "800", marginTop: 2 },
-  circlePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    backgroundColor: "rgba(255,255,255,0.1)",
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
-  circlePillText: { color: COLORS.accentLight, fontSize: 11, fontWeight: "700" },
-  progressSection: { gap: 6 },
-  progressLabels: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  progressLabel: { color: "#CBD5E1", fontSize: 12, fontWeight: "600" },
-  progressValue: { color: "#5EEAD4", fontSize: 12, fontWeight: "800" },
-  progressTrack: {
-    height: 8,
-    backgroundColor: "rgba(255,255,255,0.14)",
-    borderRadius: 999,
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: "100%",
-    backgroundColor: COLORS.accent,
-    borderRadius: 999,
-  },
-  handoffBanner: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    padding: 14,
+  greetRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: SPACE.sm },
+  setup: {
+    gap: SPACE.sm,
+    padding: SPACE.lg,
+    borderRadius: RADIUS.lg,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderLeftWidth: 4,
-    gap: 4,
+    backgroundColor: COLORS.surface,
   },
-  bannerHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  bannerTitleGroup: { flexDirection: "row", alignItems: "center", gap: 6 },
-  bannerStatus: { fontSize: 12, fontWeight: "700" },
-  bannerSummary: { color: COLORS.textSecondary, fontSize: 13, lineHeight: 19 },
-  bannerAuthor: { color: COLORS.textPrimary, fontWeight: "700" },
-  segmentedBar: {
+  setupTop: { flexDirection: "row", alignItems: "flex-start", gap: SPACE.sm },
+  progressTrack: { height: 6, borderRadius: 3, backgroundColor: COLORS.primarySoft, overflow: "hidden", marginBottom: SPACE.xs },
+  progressFill: { height: 6, borderRadius: 3, backgroundColor: COLORS.primary },
+  setupRow: { flexDirection: "row", alignItems: "center", gap: SPACE.md, minHeight: 48, paddingVertical: 4 },
+  quickRow: { flexDirection: "row", gap: SPACE.sm },
+  homeRow: {
     flexDirection: "row",
-    backgroundColor: "#E2E8F0",
-    borderRadius: 12,
-    padding: 4,
-    gap: 4,
+    alignItems: "center",
+    gap: SPACE.md,
+    padding: SPACE.md,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
   },
-  segmentBtn: {
+  directions: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: SPACE.sm, minHeight: 36 },
+  directionsText: { fontFamily: FONTS.bold, fontSize: 14, color: COLORS.primary },
+  quick: {
     flex: 1,
-    paddingVertical: 8,
-    borderRadius: 9,
-    alignItems: "center",
-  },
-  segmentBtnActive: {
-    backgroundColor: COLORS.surface,
-    shadowColor: "#000",
-    shadowOpacity: 0.06,
-    shadowRadius: 4,
-    shadowOffset: { width: 0, height: 1 },
-    elevation: 1,
-  },
-  segmentText: { color: COLORS.textSecondary, fontSize: 12, fontWeight: "700" },
-  segmentTextActive: { color: COLORS.textPrimary },
-  emptyCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    padding: 28,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 8,
-  },
-  emptyIconCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: COLORS.accentLight,
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: 4,
-  },
-  emptyTitle: { color: COLORS.textPrimary, fontSize: 16, fontWeight: "700" },
-  emptySub: { color: COLORS.textSecondary, fontSize: 13, textAlign: "center", lineHeight: 19 },
-  card: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    padding: 15,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 10,
-  },
-  cardCompleted: { backgroundColor: COLORS.surfaceMuted, opacity: 0.85 },
-  cardTopRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  metaGroup: { flexDirection: "row", alignItems: "center", gap: 8 },
-  catBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  catText: { fontSize: 11, fontWeight: "700" },
-  timeBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    backgroundColor: COLORS.canvas,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  timeText: { color: COLORS.textPrimary, fontSize: 12, fontWeight: "700" },
-  taskRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  checkbox: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: COLORS.borderStrong,
-    justifyContent: "center",
-    alignItems: "center",
-    marginTop: 1,
-  },
-  checkboxDone: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
-  },
-  taskContent: { flex: 1, gap: 4 },
-  taskTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: "700", lineHeight: 21 },
-  taskTitleDone: { textDecorationLine: "line-through", color: COLORS.textMuted },
-  taskNotes: { color: COLORS.textSecondary, fontSize: 13, lineHeight: 18 },
-  assigneeFooter: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 },
-  miniAvatar: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: COLORS.primarySoft,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  miniAvatarText: { color: "#FFFFFF", fontSize: 9, fontWeight: "800" },
-  assigneeName: { color: COLORS.textSecondary, fontSize: 12, fontWeight: "600" },
-  fab: {
-    position: "absolute",
-    right: 18,
-    bottom: 18,
-    flexDirection: "row",
+    maxWidth: "32%",
     alignItems: "center",
     gap: 6,
-    backgroundColor: COLORS.primary,
-    borderRadius: 999,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    elevation: 6,
-    shadowColor: COLORS.primary,
-    shadowOpacity: 0.28,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 5 },
+    paddingVertical: SPACE.md,
+    paddingHorizontal: 4,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
   },
-  fabLabel: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
+  quickIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: COLORS.primarySoft,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  quickText: { fontFamily: FONTS.semibold, fontSize: 13, lineHeight: 17, textAlign: "center", color: COLORS.textPrimary },
+  hero: { backgroundColor: COLORS.primary, borderRadius: RADIUS.xl, padding: SPACE.lg + 2, gap: 8 },
+  heroLabelRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  heroLabel: {
+    fontFamily: FONTS.bold,
+    fontSize: 13,
+    letterSpacing: 0.5,
+    textTransform: "uppercase",
+    color: COLORS.onPrimaryMuted,
+  },
+  heroTitle: { fontFamily: FONTS.bold, fontSize: 20, lineHeight: 26, color: COLORS.onPrimary },
+  heroMeta: { fontFamily: FONTS.regular, fontSize: 15, lineHeight: 22, color: COLORS.onPrimaryMuted },
+  heroActions: { flexDirection: "row", flexWrap: "wrap", gap: SPACE.sm, marginTop: SPACE.sm },
+  calm: { flexDirection: "row", alignItems: "center", gap: SPACE.md },
+  pushCard: {
+    flexDirection: "row",
+    gap: SPACE.md,
+    padding: SPACE.lg,
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.primarySoft,
+  },
+  personChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: SPACE.sm,
+    paddingVertical: 6,
+    paddingLeft: 6,
+    paddingRight: SPACE.md,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  personText: { fontFamily: FONTS.medium, fontSize: 14, color: COLORS.textPrimary },
+  overdueCard: {
+    flexDirection: "row",
+    gap: SPACE.md,
+    padding: SPACE.lg,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  overdueIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.attentionBg,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  openCard: {
+    gap: SPACE.md,
+    padding: SPACE.lg,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  update: {
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: SPACE.lg,
+    gap: SPACE.sm,
+  },
+  updateTop: { flexDirection: "row", alignItems: "center", gap: SPACE.sm },
+  moodPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+  },
+  moodText: { fontFamily: FONTS.bold, fontSize: 12 },
 });
