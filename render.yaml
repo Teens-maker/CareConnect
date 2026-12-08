@@ -27,3 +27,9 @@ services:
         sync: false
       - key: SENTRY_DSN
         sync: false
+      - key: CONTACT_EMAIL
+        sync: false
+      - key: INFORMATION_OFFICER
+        sync: false
+      - key: APP_DOWNLOAD_URL
+        sync: false

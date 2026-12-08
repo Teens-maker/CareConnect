@@ -6,6 +6,7 @@ import { rateLimit } from "express-rate-limit";
 import authRoutes from "./routes/auth";
 import circleRoutes from "./routes/circles";
 import meRoutes from "./routes/me";
+import pages from "./pages";
 import { HttpError, ValidationError } from "./lib/validate";
 
 initMonitoring();
@@ -42,6 +43,8 @@ export function createApp() {
   app.use("/api/circles/join", joinLimiter);
   app.use("/api/circles", circleRoutes);
   app.use("/api/me", meRoutes);
+  // Public pages: privacy policy, account deletion and tappable invite links
+  app.use(pages);
 
   app.use((_req, res) => {
     res.status(404).json({ error: "Not found" });

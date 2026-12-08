@@ -1,9 +1,9 @@
 ﻿import { useEffect, useState } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { api, ApiError, saveSession, setActiveCircleId } from "../lib/api";
+import { WEB, api, ApiError, saveSession, setActiveCircleId } from "../lib/api";
 import { hasPendingInvite, takePendingInvite } from "../lib/invite";
 import { COLORS, FONTS, RADIUS, SPACE, TOUCH, TYPE } from "../lib/theme";
 import { Banner, Button } from "../components/ui";
@@ -198,6 +198,15 @@ export default function AuthScreen() {
             {problem && <Banner tone="attention" text={problem} />}
 
             <Button label={isRegister ? "Create account" : "Sign in"} onPress={submit} loading={loading} full />
+            {isRegister && (
+              <Text style={[TYPE.meta, { textAlign: "center" }]}>
+                By creating an account you agree to our{" "}
+                <Text accessibilityRole="link" style={{ color: COLORS.primary, fontFamily: FONTS.bold }} onPress={() => Linking.openURL(WEB.privacy)}>
+                  privacy policy
+                </Text>
+                .
+              </Text>
+            )}
             <Button
               label={isRegister ? "I already have an account" : "New here? Create an account"}
               variant="quiet"

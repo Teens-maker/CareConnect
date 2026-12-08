@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Platform, Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { api, CircleInvite, CircleMemberInfo, CircleRole, EmergencyContact } from "../../lib/api";
+import { api, WEB, CircleInvite, CircleMemberInfo, CircleRole, EmergencyContact } from "../../lib/api";
 import { callNumber, confirm, errorText, notify, openDirections, openSms, openWhatsApp } from "../../lib/actions";
 import { useCircle } from "../../lib/useCircle";
 import { ago, firstName } from "../../lib/tasks";
@@ -20,7 +20,8 @@ function maskPhone(p: string) {
 function inviteMessage(sender: string, recipient: string, code: string) {
   return (
     `${sender} invited you to help care for ${recipient} on CareConnect.\n\n` +
-    `1. Install CareConnect and create an account\n2. Choose "Join with a code"\n3. Enter: ${code}\n\n` +
+    `Tap to join: ${WEB.join(code)}\n\n` +
+    `Or open CareConnect, choose "I have an invite code" and enter: ${code}\n\n` +
     `The code works once and expires in 48 hours.`
   );
 }

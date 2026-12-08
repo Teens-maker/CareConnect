@@ -4,6 +4,13 @@ import { Platform } from "react-native";
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || "http://localhost:8000";
 
+/** Public web pages served by the API: privacy policy, account deletion, invite links. */
+export const WEB = {
+  privacy: `${API_URL}/privacy`,
+  deleteAccount: `${API_URL}/delete-account`,
+  join: (code: string) => `${API_URL}/join/${code.replace(/\s/g, "")}`,
+};
+
 const TOKEN_KEY = "careconnect_jwt_token";
 const USER_KEY = "careconnect_user";
 const CIRCLE_KEY = "careconnect_active_circle_id";

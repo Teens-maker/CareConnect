@@ -1,9 +1,10 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Constants from "expo-constants";
 import { confirm, signOut as signOutPhone } from "../../lib/actions";
 import { useCircle } from "../../lib/useCircle";
+import { WEB } from "../../lib/api";
 import { GREETING_LANGUAGES, useGreetingLanguage } from "../../lib/settings";
 import { firstName } from "../../lib/tasks";
 import { COLORS, RADIUS, SPACE, TOUCH, TYPE } from "../../lib/theme";
@@ -107,6 +108,7 @@ export default function MoreScreen() {
           hint={user?.phone ? "Details, password, sign out everywhere, delete" : "Add your cellphone for WhatsApp reminders"}
           onPress={() => router.push("/account")}
         />
+        <Row icon="shield-checkmark-outline" label="Privacy policy" hint="What we keep and who can see it" onPress={() => Linking.openURL(WEB.privacy)} />
         <Row icon="log-out-outline" label="Sign out" onPress={signOut} danger last />
       </View>
 

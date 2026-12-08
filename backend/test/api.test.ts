@@ -239,4 +239,15 @@ describe("CareConnect API", () => {
     assert.equal(theirOpen, 0);
     assert.equal((await call("GET", "/api/me", undefined, A.token)).status, 401);
   });
+
+  it("serves the privacy, account deletion and invite pages: privacy, account deletion and invite links", async () => {
+    for (const path of ["/privacy", "/delete-account", "/join/ab-cd2345"]) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 200, path);
+      assert.match(res.headers.get("content-type") ?? "", /text\/html/);
+    }
+    const join = await (await fetch(`${base}/join/ab-cd2345<script>`)).text();
+    assert.match(join, /careconnect:\/\/join\?code=ABCD2345SCRI/, "the code is cleaned before it goes in the page");
+    assert.doesNotMatch(join, /<script>/);
+  });
 });
