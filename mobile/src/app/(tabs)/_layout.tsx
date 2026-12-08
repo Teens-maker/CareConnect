@@ -1,5 +1,6 @@
 import { Tabs } from "expo-router";
 import { View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { COLORS, FONTS } from "../../lib/theme";
 
@@ -9,9 +10,11 @@ function TabIcon({ name, focused, color }: { name: IconName; focused: boolean; c
   return (
     <View
       style={{
-        paddingHorizontal: 16,
-        paddingVertical: 4,
-        borderRadius: 999,
+        width: 56,
+        height: 30,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 15,
         backgroundColor: focused ? COLORS.primarySoft : "transparent",
       }}
     >
@@ -29,6 +32,9 @@ const TABS: { name: string; title: string; icon: IconName; iconActive: IconName 
 ];
 
 export default function TabsLayout() {
+  // Android draws apps behind the gesture bar, so the tab bar grows by the bottom inset.
+  const insets = useSafeAreaInsets();
+  const bottom = Math.max(insets.bottom, 8);
   return (
     <Tabs
       screenOptions={{
@@ -38,11 +44,13 @@ export default function TabsLayout() {
         tabBarStyle: {
           backgroundColor: COLORS.surface,
           borderTopColor: COLORS.border,
-          height: 68,
+          height: 66 + bottom,
           paddingTop: 6,
-          paddingBottom: 10,
+          paddingBottom: bottom,
         },
-        tabBarLabelStyle: { fontFamily: FONTS.semibold, fontSize: 12 },
+        // The icon slot must be as big as the highlighted pill, or Android clips the icon.
+        tabBarIconStyle: { width: 56, height: 30 },
+        tabBarLabelStyle: { fontFamily: FONTS.semibold, fontSize: 12, lineHeight: 16, marginTop: 2 },
       }}
     >
       {TABS.map((t) => (

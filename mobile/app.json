@@ -10,7 +10,6 @@
     "backgroundColor": "#FFFFFF",
     "ios": {
       "bundleIdentifier": "com.infinitycybertech.careconnect",
-      "buildNumber": "1",
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
@@ -18,7 +17,6 @@
     },
     "android": {
       "package": "com.infinitycybertech.careconnect",
-      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#5B2B90",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -70,6 +68,14 @@
         }
       }
     },
-    "owner": "teens-maker"
+    "owner": "teens-maker",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/7e48dbd5-2664-47d6-ab2a-e7244d6dacdc",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }
