@@ -17,13 +17,13 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://careconnect-api.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://careconnect-api-r7yj.onrender.com"
       }
     },
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://careconnect-api.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://careconnect-api-r7yj.onrender.com"
       }
     }
   },
