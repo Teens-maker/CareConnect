@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "311109275169",
+    "project_id": "careconnect-a90c0",
+    "storage_bucket": "careconnect-a90c0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:311109275169:android:b89e56afc3a7a752869d60",
+        "android_client_info": {
+          "package_name": "com.Infinitycybertech.careconnect"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCdy6y0ttZVTYWEw6iLvFS_arkHKfrEk2M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
