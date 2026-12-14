@@ -45,6 +45,9 @@ model CareCircle {
   homeAddress          String?
   // How to find the house: gate colour, landmarks, who has the key
   homeDirections       String?
+  // Goes up by one whenever anything in the circle changes (set by database triggers).
+  // Phones compare it to know when to refresh.
+  changeSeq            Int                @default(0)
   // How the coordinator has permission to share: SELF | AGREED | REPRESENTATIVE | OTHER
   sharingBasis         String?
   // Repeating tasks and reminders are worked out in this time zone
@@ -320,4 +323,19 @@ model DocumentVersion {
   document     Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
 
   @@unique([documentId, version])
+}
+
+/// A change sent with an Idempotency-Key. Sending the same change again (e.g. after
+/// a dropped connection) returns the first answer instead of doing it twice.
+model IdempotencyKey {
+  id          String   @id @default(cuid())
+  userId      String
+  key         String
+  requestHash String
+  status      Int
+  response    Json
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, key])
+  @@index([createdAt])
 }

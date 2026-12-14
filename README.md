@@ -14,6 +14,16 @@ Families caring for ageing relatives or dependants rely on scattered WhatsApp th
 - **Circle:** the person's preferences and what they agreed to share, phone invites by WhatsApp or SMS with single-use codes that expire in 48 hours, role changes, removing access, and emergency contacts with "last checked" dates.
 - **Their own view:** a large-print screen for the person being cared for, in English or isiXhosa, with "I've taken it", call family and "I need help".
 - **Care log:** handoff notes with how the person is doing.
+- **Repeating tasks:** every day or on chosen days, worked out in the circle's time zone. Change one repeat or this-and-later; stop repeating. A helper can accept every repeat at once.
+- **Medicine reminders:** pending, sent, seen and reported (given or not given) are separate states; "seen" never counts as given, and the app gives no dosing advice.
+- **Reminders and deadlines:** a background worker reminds the person who has a task when it's due, alerts coordinators if it's still open an hour later, and returns asked tasks to "nobody yet" when their answer-by time passes. Each is sent once, even across restarts.
+- **Appointments and lifts:** clinic or doctor, what to bring, and a linked lift task with its own driver. "No lift arranged yet" shows until a driver accepts.
+- **Shopping list:** shared, with quantity, note or budget, "I'll buy it" and who bought what.
+- **Documents:** PDFs and photos up to 10 MB, encrypted at rest (AES-256-GCM), with who-can-see chosen before upload and version history. File types are checked from the file's contents.
+- **Activity feed, comments, corrections:** every change with who and when; comments on tasks; corrections are added, never overwrite.
+- **Your account:** notification choices, quiet hours (urgent help always comes through), download my data, get help privately.
+- **Sharing basis:** how the coordinator has permission to share is recorded, with a history of every change.
+- **Offline and live:** changes made with no signal wait on the phone ("not yet synced") and send later, safely, with idempotency keys; an open app refreshes within a couple of seconds of someone else's change.
 
 ## Tech stack
 - **Mobile:** React Native with Expo and Expo Router, TypeScript, Plus Jakarta Sans, Ionicons
@@ -21,7 +31,7 @@ Families caring for ageing relatives or dependants rely on scattered WhatsApp th
 - **Database:** PostgreSQL through Prisma
 - **Auth:** email and password, JWT stored in the phone's secure storage. Password reset by emailed code, change password, sign out everywhere, delete account
 - **Notifications:** Expo push (needs a development or store build; Expo Go can't receive them)
-- **Hosting:** Render blueprint in `render.yaml` (API plus managed Postgres, Frankfurt)
+- **Hosting:** Render blueprint in `render.yaml` (API on Render, database on Neon). Set `DOCUMENTS_KEY` once and never change it: stored documents can't be opened without it
 - **Email and errors:** Resend for reset codes, Sentry for crash reports (both optional in development)
 
 ## Run it locally

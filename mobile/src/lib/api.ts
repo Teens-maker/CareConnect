@@ -167,6 +167,8 @@ export interface TodayResponse {
     homeAddress?: string | null;
     homeDirections?: string | null;
     inviteCode: string;
+    /** Goes up whenever anything in the circle changes. */
+    changeSeq?: number;
     members: CircleMemberInfo[];
     shifts: CareShift[];
     handoffNotes: HandoffNote[];
@@ -299,9 +301,11 @@ export async function clearSession() {
   await tokenStore.clear();
   // Also remove a token left in AsyncStorage by older versions of the app.
   await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY, CIRCLE_KEY]);
-  // Saved circle data belongs to this person: it goes when they sign out.
+  // Saved circle data and unsent changes belong to this person: they go when they sign out.
   const { forgetCircleCache } = await import("./cache");
   await forgetCircleCache();
+  const { clearPendingChanges } = await import("./queue");
+  await clearPendingChanges();
 }
 
 export async function setActiveCircleId(circleId: string) {
@@ -343,11 +347,34 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+/** A change sent with an Idempotency-Key, so sending it again (after a dropped connection) can't do it twice. */
+export const sendChange = <T>(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, body: unknown, key: string) =>
+  request<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "Idempotency-Key": key } });
+
 const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 const put = <T>(path: string, body: unknown) => request<T>(path, { method: "PUT", body: JSON.stringify(body) });
 const patch = <T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 const del = <T>(path: string) => request<T>(path, { method: "DELETE" });
+
+export type TaskActionExtra = {
+  assigneeId?: string;
+  reason?: string;
+  via?: string;
+  scope?: "series";
+  respondBy?: string | null;
+  result?: "DONE" | "NOT_DONE";
+  outcome?: string;
+  note?: string;
+};
+
+/** The request behind a task action, so the same change can be queued while offline. */
+export function taskActionRequest(circleId: string, shift: CareShift, action: TaskAction, extra: TaskActionExtra = {}) {
+  return {
+    path: `/api/circles/${circleId}/shifts/${shift.id}/actions`,
+    body: { action, expectedRevision: shift.revision, ...extra },
+  };
+}
 
 export const api = {
   register: (name: string, email: string, password: string, phone?: string) =>
@@ -454,26 +481,12 @@ export const api = {
     post<CareShift>(`/api/circles/${circleId}/shifts/${shiftId}/stop-repeating`, { from }),
   getTask: (circleId: string, shiftId: string) =>
     request<{ shift: CareShift; events: TaskEvent[] }>(`/api/circles/${circleId}/shifts/${shiftId}`),
-  taskAction: (
-    circleId: string,
-    shift: CareShift,
-    action: TaskAction,
-    extra: {
-      assigneeId?: string;
-      reason?: string;
-      via?: string;
-      scope?: "series";
-      respondBy?: string | null;
-      result?: "DONE" | "NOT_DONE";
-      outcome?: string;
-      note?: string;
-    } = {}
-  ) =>
-    post<CareShift>(`/api/circles/${circleId}/shifts/${shift.id}/actions`, {
-      action,
-      expectedRevision: shift.revision,
-      ...extra,
-    }),
+  taskAction: (circleId: string, shift: CareShift, action: TaskAction, extra: TaskActionExtra = {}) => {
+    const r = taskActionRequest(circleId, shift, action, extra);
+    return post<CareShift>(r.path, r.body);
+  },
+  waitForChanges: (circleId: string, since: number, wait: number, signal?: AbortSignal) =>
+    request<{ seq: number; changed: boolean }>(`/api/circles/${circleId}/changes?since=${since}&wait=${wait}`, { signal }),
   addTaskNote: (circleId: string, shiftId: string, message: string) =>
     post<TaskEvent>(`/api/circles/${circleId}/shifts/${shiftId}/notes`, { message }),
   deleteShift: (circleId: string, shiftId: string) => del(`/api/circles/${circleId}/shifts/${shiftId}`),

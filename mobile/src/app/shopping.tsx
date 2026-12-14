@@ -4,7 +4,8 @@ import { useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { api, ApiError, CircleRole, getActiveCircleId, getSession, ShoppingItem } from "../lib/api";
-import { errorText, notify } from "../lib/actions";
+import { errorText, notify, SAVED_HERE } from "../lib/actions";
+import { changeOrQueue } from "../lib/queue";
 import { ago, firstName } from "../lib/tasks";
 import { COLORS, FONTS, RADIUS, SPACE, TOUCH, TYPE } from "../lib/theme";
 import { useToast } from "../components/Toast";
@@ -58,11 +59,14 @@ export default function ShoppingScreen() {
     if (!name.trim() || !circleId) return;
     setAdding(true);
     try {
-      await api.addShoppingItem(circleId, {
-        name: name.trim(),
-        quantity: quantity.trim() || undefined,
-        note: note.trim() || undefined,
+      const sent = await changeOrQueue({
+        circleId,
+        method: "POST",
+        path: `/api/circles/${circleId}/shopping`,
+        body: { name: name.trim(), quantity: quantity.trim() || undefined, note: note.trim() || undefined },
+        label: `Add “${name.trim()}” to the shopping list`,
       });
+      if (!sent) toast(SAVED_HERE);
       setName("");
       setQuantity("");
       setNote("");
@@ -77,7 +81,14 @@ export default function ShoppingScreen() {
 
   async function act(item: ShoppingItem, action: "claim" | "unclaim" | "bought" | "unbought") {
     try {
-      await api.shoppingAction(circleId!, item, action);
+      const sent = await changeOrQueue({
+        circleId: circleId!,
+        method: "POST",
+        path: `/api/circles/${circleId}/shopping/${item.id}/actions`,
+        body: { action, expectedRevision: item.revision },
+        label: `${action === "bought" ? "Mark bought" : action === "unbought" ? "Mark not bought" : action === "claim" ? "I'll buy" : "Stop buying"}: ${item.name}`,
+      });
+      if (!sent) return toast(SAVED_HERE);
       if (action === "bought") toast(`${item.name} bought.`, { actionLabel: "Undo", onAction: () => act({ ...item, revision: item.revision + 1 }, "unbought") });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) toast(`${err.message}. Showing the latest.`);

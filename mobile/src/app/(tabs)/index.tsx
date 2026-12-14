@@ -23,6 +23,7 @@ import {
 } from "../../lib/tasks";
 import { CATEGORY_META, COLORS, FONTS, formatDay, formatTime, isSameDay, MOOD_META, RADIUS, SPACE, TYPE } from "../../lib/theme";
 import { AddTaskButton, CircleHeader, SyncStatus } from "../../components/CircleHeader";
+import { PendingChanges } from "../../components/PendingChanges";
 import { listCard, openTask, TaskRow } from "../../components/TaskRow";
 import { useToast } from "../../components/Toast";
 import { Avatar, Banner, Button, Card, LoadingScreen, Screen, SectionHeader } from "../../components/ui";
@@ -198,7 +199,7 @@ export default function TodayScreen() {
           icon={error.isOffline ? "cloud-offline-outline" : undefined}
           text={
             error.isOffline
-              ? `No signal right now. You're seeing what was loaded${updatedAt ? " at " + formatTime(updatedAt.toISOString()) : ""}. Changes need a connection.`
+              ? `No signal right now. You're seeing what was loaded${updatedAt ? " at " + formatTime(updatedAt.toISOString()) : ""}. Task updates, comments and shopping you do now wait on this phone and send when you're back online.`
               : `${error.message} This may be out of date.`
           }
         />
@@ -300,6 +301,8 @@ export default function TodayScreen() {
           </View>
         </Card>
       )}
+
+      <PendingChanges onSent={reload} />
 
       {setup && (
         <View style={styles.setup}>

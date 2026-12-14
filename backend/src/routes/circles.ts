@@ -4,6 +4,7 @@ import { reportError } from "../lib/monitoring";
 import crypto from "crypto";
 import { prisma } from "../lib/prisma";
 import { requireAuth, AuthRequest } from "../middleware/auth";
+import { idempotency } from "../middleware/idempotency";
 import { requireMember } from "../lib/membership";
 import { fail, HttpError, LIMITS, phoneNumber, requiredText, text, ValidationError } from "../lib/validate";
 import taskRoutes, { SHIFT_INCLUDE } from "./tasks";
@@ -13,6 +14,7 @@ import { notify } from "../lib/push";
 
 const router = Router();
 router.use(requireAuth);
+router.use(idempotency);
 
 const VALID_MOODS = ["GOOD", "FAIR", "NEEDS_ATTENTION"] as const;
 const INVITE_TTL_HOURS = 48;
@@ -180,9 +182,36 @@ router.get("/:circleId/today", async (req: AuthRequest, res) => {
     // Only coordinators see the codes of pending invites.
     const invites = circle.invites.map((i) => ({ ...i, code: isCoordinator ? i.code : undefined }));
     const shoppingOpen = await prisma.shoppingItem.count({ where: { circleId, boughtAt: null } });
+    // circle.changeSeq is included: the app passes it to /changes to wait for the next change.
     res.json({ currentUserRole: membership.role, circle: { ...circle, invites }, shoppingOpen });
   } catch (error) {
     fail(res, error, "Today view error", "Failed to load care circle");
+  }
+});
+
+// GET /api/circles/:circleId/changes?since=N&wait=25 — "has anything changed since N?"
+// Waits up to `wait` seconds (max 25) for a change, so an open app refreshes within a
+// second or two of someone else's change. Membership is checked on every call, so someone
+// removed from the circle stops receiving updates straight away.
+router.get("/:circleId/changes", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    await requireMember(req.userId!, circleId);
+    const since = Number(req.query.since ?? -1);
+    const wait = Math.min(Math.max(Number(req.query.wait ?? 0) || 0, 0), 25);
+    const deadline = Date.now() + wait * 1000;
+    let closed = false;
+    req.on("close", () => (closed = true));
+    for (;;) {
+      const c = await prisma.careCircle.findUnique({ where: { id: circleId }, select: { changeSeq: true } });
+      if (!c) throw new HttpError(404, "Care circle not found");
+      if (c.changeSeq !== since || Date.now() >= deadline || closed) {
+        return res.json({ seq: c.changeSeq, changed: c.changeSeq !== since });
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  } catch (error) {
+    fail(res, error, "Changes error", "Failed to check for changes");
   }
 });
 

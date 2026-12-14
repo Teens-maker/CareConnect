@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { changeOrQueue } from "../lib/queue";
 import { api, ApiError, HandoffMood } from "../lib/api";
 import { notify } from "../lib/actions";
 import { useCircle } from "../lib/useCircle";
@@ -22,7 +23,14 @@ export default function CareLogScreen() {
     if (!data || !summary.trim()) return;
     setPosting(true);
     try {
-      await api.createHandoff(data.circle.id, summary.trim(), mood);
+      const sent = await changeOrQueue({
+        circleId: data.circle.id,
+        method: "POST",
+        path: `/api/circles/${data.circle.id}/handoffs`,
+        body: { summary: summary.trim(), mood },
+        label: `Care update: “${summary.trim().slice(0, 40)}${summary.trim().length > 40 ? "…" : ""}”`,
+      });
+      if (!sent) notify("Saved on this phone", "No signal right now. Your update is not yet synced and will send when you're back online.");
       setSummary("");
       setMood("GOOD");
       reload();

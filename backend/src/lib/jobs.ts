@@ -3,6 +3,7 @@ import { coordinatorsOf, notify, sendHeldNotifications } from "./push";
 import { extendDueSeries } from "./series";
 import { reportError } from "./monitoring";
 import { config } from "../config";
+import { forgetOldKeys } from "../middleware/idempotency";
 
 /**
  * Background work, run every 30 seconds inside the API process:
@@ -100,6 +101,8 @@ export async function runJobsOnce(now = new Date()) {
   const reminded = await sendDueReminders(now);
   const overdue = await flagOverdue(now);
   const held = await sendHeldNotifications(now);
+  // Tidy-up, at most once every few minutes is plenty.
+  if (now.getMinutes() % 10 === 0) await forgetOldKeys(now);
   return { series, expired, reminded, overdue, held };
 }
 

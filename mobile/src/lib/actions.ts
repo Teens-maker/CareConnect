@@ -1,6 +1,7 @@
 import { router } from "expo-router";
 import { Alert, Linking, Platform, Share } from "react-native";
-import { api, ApiError, CareShift, clearSession, TaskAction } from "./api";
+import { api, ApiError, CareShift, clearSession, TaskAction, taskActionRequest } from "./api";
+import { changeOrQueue } from "./queue";
 import { disablePush } from "./notifications";
 
 /** Shows a message. Alert.alert does nothing on web, so the browser preview uses window.alert. */
@@ -26,6 +27,22 @@ export function errorText(err: unknown) {
 
 type Toast = (message: string, options?: { actionLabel?: string; onAction?: () => void }) => void;
 
+export const SAVED_HERE = "No signal. Saved on this phone, not yet synced. It sends when you're back online.";
+
+const QUEUE_LABEL: Partial<Record<TaskAction, string>> = {
+  accept: "Accept",
+  decline: "Decline",
+  claim: "Take on",
+  release: "Hand back",
+  ask: "Ask someone to do",
+  complete: "Record as done:",
+  reopen: "Reopen",
+  remind: "Remind about",
+  acknowledge: "Mark reminder seen for",
+  cancel: "Cancel",
+  amend: "Add a correction to",
+};
+
 const DONE_MESSAGES: Partial<Record<TaskAction, string>> = {
   accept: "You accepted this. The circle can see it.",
   decline: "Declined. The coordinator will find someone else.",
@@ -49,7 +66,20 @@ export async function runTaskAction(
   opts: { toast: Toast; reload: () => void; extra?: Parameters<typeof api.taskAction>[3]; message?: string }
 ) {
   try {
-    const updated = await api.taskAction(circleId, shift, action, opts.extra);
+    const r = taskActionRequest(circleId, shift, action, opts.extra);
+    const sent = await changeOrQueue<CareShift>({
+      circleId,
+      method: "POST",
+      path: r.path,
+      body: r.body,
+      label: `${QUEUE_LABEL[action] ?? "Update"} “${shift.title}”`,
+      shiftId: shift.id,
+    });
+    if (!sent) {
+      opts.toast(SAVED_HERE);
+      return null;
+    }
+    const updated = sent.result;
     const undo =
       action === "complete"
         ? () => runTaskAction(circleId, updated, "reopen", { ...opts, extra: undefined, message: "Undone." })

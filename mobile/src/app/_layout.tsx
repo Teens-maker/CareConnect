@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Platform } from "react-native";
+import { Platform, AppState } from "react-native";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -14,6 +14,7 @@ import {
 import { COLORS, FONTS } from "../lib/theme";
 import { ToastProvider } from "../components/Toast";
 import { listenForTaps } from "../lib/notifications";
+import { flushPendingChanges, pendingChanges } from "../lib/queue";
 
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
@@ -26,6 +27,22 @@ export default function RootLayout() {
 
   // Open the right screen when someone taps a notification.
   useEffect(() => (Platform.OS === "web" ? undefined : listenForTaps()), []);
+  // Send changes made offline: at start, whenever the app comes back to the front, and every 20 s.
+  useEffect(() => {
+    flushPendingChanges();
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") flushPendingChanges();
+    });
+    const timer = setInterval(() => {
+      pendingChanges().then((all) => {
+        if (all.some((c) => !c.error)) flushPendingChanges();
+      });
+    }, 20_000);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, []);
 
   // Wait for the font so text doesn't jump; if it fails, carry on with the system font.
   if (!fontsLoaded && !fontError) return null;

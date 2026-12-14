@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { AppState } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import {
   api,
@@ -11,6 +12,7 @@ import {
   User,
 } from "./api";
 import { forgetCircleCache, readCircleCache, writeCircleCache } from "./cache";
+import { flushPendingChanges } from "./queue";
 
 /**
  * Loads the active care circle for a screen and reloads it whenever the screen
@@ -89,6 +91,8 @@ export function useCircle() {
       }
       setUpdatedAt(new Date());
       setError(null);
+      // Back online: send anything that was waiting.
+      flushPendingChanges();
     } catch (err) {
       if (err instanceof ApiError && err.isAuthError) {
         await clearSession();
@@ -104,9 +108,43 @@ export function useCircle() {
     }
   }, []);
 
+  const seq = useRef<number | undefined>(undefined);
+  seq.current = data?.circle.changeSeq;
+
   useFocusEffect(
     useCallback(() => {
       load();
+      // Live updates: while this screen is open and the app is in front, ask the server
+      // to tell us as soon as anything in the circle changes, then reload.
+      let stopped = false;
+      let controller: AbortController | null = null;
+      const loop = async () => {
+        while (!stopped) {
+          const circleId = await getActiveCircleId();
+          if (!circleId || seq.current === undefined || AppState.currentState !== "active") {
+            await new Promise((r) => setTimeout(r, 3000));
+            continue;
+          }
+          controller = new AbortController();
+          try {
+            const r = await api.waitForChanges(circleId, seq.current, 25, controller.signal);
+            if (!stopped && r.changed) await load();
+          } catch (err) {
+            if (stopped) return;
+            if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+              // Removed from the circle: drop what this phone kept and move on.
+              await forgetCircleCache(circleId);
+              await load();
+            }
+            await new Promise((r) => setTimeout(r, err instanceof ApiError && err.status === 0 ? 15000 : 5000));
+          }
+        }
+      };
+      loop();
+      return () => {
+        stopped = true;
+        controller?.abort();
+      };
     }, [load])
   );
 

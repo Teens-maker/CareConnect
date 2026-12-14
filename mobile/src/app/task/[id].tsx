@@ -4,7 +4,9 @@ import { router, Stack, useFocusEffect, useLocalSearchParams } from "expo-router
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { api, ApiError, CareShift, CircleMemberInfo, CircleRole, getActiveCircleId, getSession, TaskEvent } from "../../lib/api";
-import { confirm, deleteTask, errorText, notify, openMaps, openWhatsApp, runTaskAction } from "../../lib/actions";
+import { confirm, deleteTask, errorText, notify, openMaps, openWhatsApp, runTaskAction, SAVED_HERE } from "../../lib/actions";
+import { changeOrQueue } from "../../lib/queue";
+import { PendingChanges } from "../../components/PendingChanges";
 import {
   ago,
   askedMe,
@@ -193,9 +195,16 @@ export default function TaskScreen() {
     if (!note.trim()) return;
     setBusy(true);
     try {
-      await api.addTaskNote(circleId!, shift!.id, note.trim());
+      const sent = await changeOrQueue({
+        circleId: circleId!,
+        method: "POST",
+        path: `/api/circles/${circleId}/shifts/${shift!.id}/notes`,
+        body: { message: note.trim() },
+        label: `Comment on “${shift!.title}”`,
+        shiftId: shift!.id,
+      });
       setNote("");
-      toast("Comment added for the circle.");
+      toast(sent ? "Comment added for the circle." : SAVED_HERE);
       load();
     } catch (err) {
       notify("Couldn't add the comment", errorText(err));
@@ -324,6 +333,7 @@ export default function TaskScreen() {
       />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {error && <Banner tone="attention" text={error} />}
+        <PendingChanges shiftId={shift.id} onSent={load} />
         <View style={styles.rowWrap}>
           <Pill label={cat.label} icon={cat.icon} color={COLORS.primary} bg={COLORS.primarySoft} />
           {reminder && (

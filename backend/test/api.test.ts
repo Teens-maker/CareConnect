@@ -40,7 +40,7 @@ before(async () => {
   const url = process.env.DATABASE_URL ?? "";
   assert.ok(/test/i.test(url), "Refusing to run: DATABASE_URL must point at a test database (its name must contain 'test')");
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "DocumentVersion","Document","ConsentRecord","NotificationJob","ShoppingItem","TaskSeries","PushToken","PasswordReset","TaskEvent","HandoffNote","EmergencyContact","CircleInvite","CareShift","CircleMember","CareCircle","User" CASCADE'
+    'TRUNCATE "IdempotencyKey","DocumentVersion","Document","ConsentRecord","NotificationJob","ShoppingItem","TaskSeries","PushToken","PasswordReset","TaskEvent","HandoffNote","EmergencyContact","CircleInvite","CareShift","CircleMember","CareCircle","User" CASCADE'
   );
   const { createApp } = await import("../src/app");
   server = createApp().listen(0);
@@ -608,6 +608,74 @@ describe("Documents, activity, consent, notification choices and export", () => 
     assert.equal(mine.body.account.email, "musa@test.co.za");
     const other = await call("GET", "/api/me/export", undefined, O.token);
     assert.equal(other.body.circles.find((c: any) => c.name === "Ouma's circle").documents.length, 0);
+  });
+});
+
+describe("Safe retries and live changes", () => {
+  let C: { token: string; id: string };
+  let H: { token: string; id: string };
+  let circleId = "";
+  const keyed = async (method: string, path: string, body: unknown, token: string, key: string) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "Idempotency-Key": key },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, replay: res.headers.get("idempotent-replay"), body: await res.json() };
+  };
+
+  before(async () => {
+    C = await register("Thembi Coordinator", "thembi@test.co.za");
+    H = await register("Kagiso Helper", "kagiso@test.co.za");
+    const created = await call("POST", "/api/circles", { name: "Tata's circle", careRecipientName: "Tata Joseph" }, C.token);
+    circleId = created.body.id;
+    await call("POST", "/api/circles/join", { inviteCode: created.body.inviteCode }, H.token);
+  });
+
+  it("does a change once even if the phone sends it twice", async () => {
+    const path = `/api/circles/${circleId}/shifts`;
+    const body = { title: "Evening visit", scheduledAt: new Date(Date.now() + 7200_000).toISOString(), assigneeId: null };
+    const first = await keyed("POST", path, body, H.token, "op-visit-1");
+    const again = await keyed("POST", path, body, H.token, "op-visit-1");
+    assert.equal(first.status, 201);
+    assert.equal(again.status, 201);
+    assert.equal(again.body.id, first.body.id, "the retry gets the first answer");
+    assert.equal(again.replay, "true");
+    assert.equal(await prisma.careShift.count({ where: { circleId, title: "Evening visit" } }), 1, "only one task exists");
+
+    const misuse = await keyed("POST", path, { ...body, title: "Something else" }, H.token, "op-visit-1");
+    assert.equal(misuse.status, 422, "a key can't be reused for a different change");
+
+    const claim1 = await keyed("POST", `${path}/${first.body.id}/actions`, { action: "claim", expectedRevision: first.body.revision }, H.token, "op-claim-1");
+    const claim2 = await keyed("POST", `${path}/${first.body.id}/actions`, { action: "claim", expectedRevision: first.body.revision }, H.token, "op-claim-1");
+    assert.equal(claim1.status, 200);
+    assert.equal(claim2.status, 200, "a replayed claim isn't reported as a conflict");
+    assert.equal(await prisma.taskEvent.count({ where: { shiftId: first.body.id, type: "CLAIMED" } }), 1);
+  });
+
+  it("reports changes, waits for the next one, and stops for someone removed from the circle", async () => {
+    const changes = (since: number, wait = 0, token = C.token) => call("GET", `/api/circles/${circleId}/changes?since=${since}&wait=${wait}`, undefined, token);
+    const now = await changes(-1);
+    assert.equal(now.body.changed, true);
+    const seq = now.body.seq as number;
+    assert.equal((await changes(seq)).body.changed, false, "nothing new yet");
+
+    const started = Date.now();
+    const waiting = changes(seq, 8);
+    setTimeout(() => {
+      call("POST", `/api/circles/${circleId}/handoffs`, { summary: "Tata is resting", mood: "GOOD" }, H.token);
+    }, 800);
+    const woke = await waiting;
+    assert.equal(woke.body.changed, true);
+    assert.ok(woke.body.seq > seq);
+    assert.ok(Date.now() - started < 5000, "the waiting request answers soon after the change");
+
+    const today = await call("GET", `/api/circles/${circleId}/today`, undefined, C.token);
+    assert.equal(typeof today.body.circle.changeSeq, "number");
+    const member = today.body.circle.members.find((m: any) => m.user.id === H.id);
+    await call("DELETE", `/api/circles/${circleId}/members/${member.id}`, undefined, C.token);
+    const removed = await changes(seq, 0, H.token);
+    assert.ok([403, 404].includes(removed.status), "a removed member gets no more updates");
   });
 });
 
