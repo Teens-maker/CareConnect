@@ -34,6 +34,8 @@ export const config = {
   emailFrom: process.env.EMAIL_FROM || "CareConnect <no-reply@example.com>",
   // Error reporting (https://sentry.io). Optional.
   sentryDsn: process.env.SENTRY_DSN,
+  // Encrypts stored documents. Kept apart from JWT_SECRET; required for uploads in production.
+  documentsKey: process.env.DOCUMENTS_KEY || (isDev ? "development-only-documents-key" : ""),
   // Push notifications through Expo. Set to "false" to switch sending off.
   pushEnabled: process.env.PUSH_ENABLED !== "false" && env !== "test",
 };

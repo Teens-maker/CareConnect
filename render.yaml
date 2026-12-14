@@ -19,6 +19,9 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      # Encrypts stored documents; kept separate from JWT_SECRET. Never change it once documents exist.
+      - key: DOCUMENTS_KEY
+        generateValue: true
       - key: TRUST_PROXY
         value: "1"
       - key: RESEND_API_KEY

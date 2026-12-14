@@ -2,7 +2,8 @@
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { api, ApiError, setActiveCircleId } from "../lib/api";
+import { api, ApiError, setActiveCircleId, SharingBasis } from "../lib/api";
+import { SHARING_LABELS } from "../lib/files";
 import { COLORS, FONTS, RADIUS, SPACE, TOUCH, TYPE } from "../lib/theme";
 import { Banner, Button, Chip } from "../components/ui";
 
@@ -17,6 +18,7 @@ export default function CircleSetupScreen() {
   const [mode, setMode] = useState<Mode>(linkCode || params.mode === "join" ? "join" : params.mode === "create" ? "create" : "choose");
   const [title, setTitle] = useState<string | null>(null);
   const [givenName, setGivenName] = useState("");
+  const [basis, setBasis] = useState<SharingBasis | null>(null);
   const recipientName = [title, givenName.trim()].filter(Boolean).join(" ");
   const [circleName, setCircleName] = useState("");
   const [inviteCode, setInviteCode] = useState(linkCode);
@@ -34,7 +36,7 @@ export default function CircleSetupScreen() {
     setLoading(true);
     try {
       const name = circleName.trim() || `${givenName.trim().split(" ")[0] || title}'s circle`;
-      const circle = await api.createCircle(name, recipientName.trim());
+      const circle = await api.createCircle(name, recipientName.trim(), basis);
       await setActiveCircleId(circle.id);
       router.replace("/");
     } catch (err) {
@@ -135,6 +137,15 @@ export default function CircleSetupScreen() {
                 placeholderTextColor={COLORS.textMuted}
                 maxLength={80}
               />
+            </View>
+            <View style={styles.field}>
+              <Text style={TYPE.label}>How do you have permission to share their information?</Text>
+              <View style={styles.wrap}>
+                {(Object.keys(SHARING_LABELS) as SharingBasis[]).map((b) => (
+                  <Chip key={b} label={SHARING_LABELS[b]} selected={basis === b} onPress={() => setBasis((cur) => (cur === b ? null : b))} />
+                ))}
+              </View>
+              <Text style={TYPE.meta}>It's recorded with today's date. You can change it later from the Circle tab. The app doesn't decide who has legal authority.</Text>
             </View>
             {!!recipientName && (
               <Text style={TYPE.meta}>

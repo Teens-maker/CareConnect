@@ -9,7 +9,11 @@ import { clearFutureOccurrences, extendSeries } from "../lib/series";
 import { addDays, DATE_RE, localDate, localTime } from "../lib/time";
 
 // Lock-screen text stays generic: no task titles, names or health details.
-const ASKED_MESSAGE = { title: "You've been asked to help", body: "Open CareConnect to accept, or let the circle know you can't." };
+const ASKED_MESSAGE = {
+  title: "You've been asked to help",
+  body: "Open CareConnect to accept, or let the circle know you can't.",
+  kind: "asked" as const,
+};
 
 // Mounted at /api/circles/:circleId/shifts
 const router = Router({ mergeParams: true });
@@ -479,7 +483,7 @@ router.post("/:shiftId/actions", async (req: AuthRequest, res) => {
     if (event?.type === "ASKED" && updated.assigneeId) {
       notify([updated.assigneeId], { ...ASKED_MESSAGE, data: tapData });
     } else if (event?.type === "REMINDED" && updated.assigneeId) {
-      notify([updated.assigneeId], { title: "Reminder: you've been asked to help", body: ASKED_MESSAGE.body, data: tapData });
+      notify([updated.assigneeId], { title: "Reminder: you've been asked to help", body: ASKED_MESSAGE.body, data: tapData, kind: "asked" });
     } else if (event?.type === "DECLINED" || event?.type === "RELEASED") {
       notify(others(await coordinatorsOf(circleId, shift.createdById)), {
         title: "A task needs someone",

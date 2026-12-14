@@ -1,5 +1,5 @@
 import { prisma } from "./prisma";
-import { coordinatorsOf, notify } from "./push";
+import { coordinatorsOf, notify, sendHeldNotifications } from "./push";
 import { extendDueSeries } from "./series";
 import { reportError } from "./monitoring";
 import { config } from "../config";
@@ -62,6 +62,7 @@ export async function sendDueReminders(now = new Date()) {
     notify([t.assigneeId!], {
       title: "You have a CareConnect reminder",
       body: "Something is due now. Open CareConnect to see it.",
+      kind: "reminder",
       data: { screen: "task", circleId: t.circleId, shiftId: t.id },
     });
     sent++;
@@ -98,7 +99,8 @@ export async function runJobsOnce(now = new Date()) {
   const expired = await expireDeadlines(now);
   const reminded = await sendDueReminders(now);
   const overdue = await flagOverdue(now);
-  return { series, expired, reminded, overdue };
+  const held = await sendHeldNotifications(now);
+  return { series, expired, reminded, overdue, held };
 }
 
 let running = false;

@@ -8,6 +8,7 @@ import { requireMember } from "../lib/membership";
 import { fail, HttpError, LIMITS, phoneNumber, requiredText, text, ValidationError } from "../lib/validate";
 import taskRoutes, { SHIFT_INCLUDE } from "./tasks";
 import shoppingRoutes from "./shopping";
+import documentRoutes, { canSee } from "./documents";
 import { notify } from "../lib/push";
 
 const router = Router();
@@ -51,6 +52,7 @@ function readRole(value: unknown): "MEMBER" | "VIEWER" | "COORDINATOR" {
 // Task routes live in tasks.ts
 router.use("/:circleId/shifts", taskRoutes);
 router.use("/:circleId/shopping", shoppingRoutes);
+router.use("/:circleId/documents", documentRoutes);
 
 // GET /api/circles — circles I belong to
 router.get("/", async (req: AuthRequest, res) => {
@@ -66,17 +68,35 @@ router.get("/", async (req: AuthRequest, res) => {
   }
 });
 
+/** How the coordinator has permission to share the person's information. The app never decides legal capacity. */
+export const SHARING_BASES = ["SELF", "AGREED", "REPRESENTATIVE", "OTHER"];
+export const POLICY_VERSION = "2026-12-08";
+
+function readBasis(value: unknown) {
+  if (value === undefined || value === null || value === "") return null;
+  const b = String(value).toUpperCase();
+  if (!SHARING_BASES.includes(b)) throw new ValidationError("Choose how you have permission to share");
+  return b;
+}
+
 // POST /api/circles — start a circle; the creator becomes coordinator
 router.post("/", async (req: AuthRequest, res) => {
   try {
     const name = requiredText(req.body?.name, "Circle name", LIMITS.name);
     const careRecipientName = requiredText(req.body?.careRecipientName, "Name of the person receiving care", LIMITS.name);
+    const sharingBasis = readBasis(req.body?.sharingBasis);
+    const sharingAgreement = text(req.body?.sharingAgreement, "What they agreed to share", { max: 1000, required: false }) ?? null;
     const circle = await prisma.careCircle.create({
       data: {
         name,
         careRecipientName,
+        sharingBasis,
+        sharingAgreement,
         inviteCode: await uniqueCode(),
         members: { create: { userId: req.userId!, role: "COORDINATOR" } },
+        ...(sharingBasis || sharingAgreement
+          ? { consentRecords: { create: { basis: sharingBasis, agreement: sharingAgreement, policyVersion: POLICY_VERSION, actorId: req.userId! } } }
+          : {}),
       },
       include: { members: { include: { user: { select: { id: true, name: true, email: true } } } } },
     });
@@ -166,6 +186,75 @@ router.get("/:circleId/today", async (req: AuthRequest, res) => {
   }
 });
 
+// GET /api/circles/:circleId/activity?before=ISO — what changed recently: task history,
+// care updates and documents this person may see. Comments live on tasks, not in a chat.
+router.get("/:circleId/activity", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    const me = req.userId!;
+    const m = await requireMember(me, circleId);
+    const before = req.query.before ? new Date(String(req.query.before)) : new Date();
+    if (Number.isNaN(before.getTime())) throw new ValidationError("before must be a date");
+    const take = 40;
+    const [events, notes, docs] = await Promise.all([
+      prisma.taskEvent.findMany({
+        where: { circleId, createdAt: { lt: before }, type: { notIn: ["REMINDER_SENT"] } },
+        orderBy: { createdAt: "desc" },
+        take,
+        include: { actor: { select: { id: true, name: true } }, shift: { select: { id: true, title: true, category: true } } },
+      }),
+      prisma.handoffNote.findMany({
+        where: { circleId, createdAt: { lt: before } },
+        orderBy: { createdAt: "desc" },
+        take,
+        include: { author: { select: { id: true, name: true } } },
+      }),
+      prisma.document.findMany({
+        where: { circleId },
+        include: { versions: { where: { createdAt: { lt: before } }, select: { version: true, createdAt: true, uploadedById: true }, orderBy: { createdAt: "desc" }, take } },
+      }),
+    ]);
+    const visibleDocs = docs.filter((d) => canSee(d, me, m.role));
+    const uploaderIds = [...new Set(visibleDocs.flatMap((d) => d.versions.map((v) => v.uploadedById)))];
+    const uploaders = new Map((await prisma.user.findMany({ where: { id: { in: uploaderIds } }, select: { id: true, name: true } })).map((u) => [u.id, u]));
+    const items = [
+      ...events.map((e) => ({ id: `t-${e.id}`, kind: "task", type: e.type, message: e.message, createdAt: e.createdAt, actor: e.actor, task: e.shift })),
+      ...notes.map((n) => ({ id: `u-${n.id}`, kind: "update", type: n.mood ?? "UPDATE", message: n.summary, createdAt: n.createdAt, actor: n.author })),
+      ...visibleDocs.flatMap((d) =>
+        d.versions.map((v) => ({
+          id: `d-${d.id}-${v.version}`,
+          kind: "document",
+          type: v.version === 1 ? "ADDED" : "REPLACED",
+          message: null,
+          createdAt: v.createdAt,
+          actor: uploaders.get(v.uploadedById) ?? { id: v.uploadedById, name: "Someone" },
+          document: { id: d.id, title: d.title },
+        }))
+      ),
+    ]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, take);
+    res.json({ items, next: items.length === take ? items[items.length - 1].createdAt : null });
+  } catch (error) {
+    fail(res, error, "Activity error", "Failed to load activity");
+  }
+});
+
+// GET /api/circles/:circleId/consent — history of the sharing basis and agreement (coordinators)
+router.get("/:circleId/consent", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    await requireMember(req.userId!, circleId, "coordinator");
+    const records = await prisma.consentRecord.findMany({ where: { circleId }, orderBy: { createdAt: "desc" }, take: 50 });
+    const people = new Map(
+      (await prisma.user.findMany({ where: { id: { in: [...new Set(records.map((r) => r.actorId))] } }, select: { id: true, name: true } })).map((p) => [p.id, p])
+    );
+    res.json(records.map((r) => ({ ...r, actor: people.get(r.actorId) ?? null })));
+  } catch (error) {
+    fail(res, error, "Consent history error", "Failed to load the sharing history");
+  }
+});
+
 // PUT /api/circles/:circleId/recipient — name, preferences, what they agreed to share, home address
 router.put("/:circleId/recipient", async (req: AuthRequest, res) => {
   try {
@@ -186,7 +275,21 @@ router.put("/:circleId/recipient", async (req: AuthRequest, res) => {
     if ("homeDirections" in body) {
       data.homeDirections = text(body.homeDirections, "How to find the house", { max: 500, required: false }) ?? null;
     }
-    const circle = await prisma.careCircle.update({ where: { id: circleId }, data });
+    if ("sharingBasis" in body) data.sharingBasis = readBasis(body.sharingBasis);
+    const before = await prisma.careCircle.findUniqueOrThrow({ where: { id: circleId }, select: { sharingBasis: true, sharingAgreement: true } });
+    const consentChanged =
+      ("sharingBasis" in data && data.sharingBasis !== before.sharingBasis) ||
+      ("sharingAgreement" in data && data.sharingAgreement !== before.sharingAgreement);
+    const circle = await prisma.$transaction(async (tx) => {
+      const updated = await tx.careCircle.update({ where: { id: circleId }, data });
+      // Every change to what was agreed is kept, with who recorded it and when.
+      if (consentChanged) {
+        await tx.consentRecord.create({
+          data: { circleId, basis: updated.sharingBasis, agreement: updated.sharingAgreement, policyVersion: POLICY_VERSION, actorId: req.userId! },
+        });
+      }
+      return updated;
+    });
     res.json(circle);
   } catch (error) {
     fail(res, error, "Update recipient error", "Failed to save");

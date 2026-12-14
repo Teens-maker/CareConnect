@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Platform, Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { api, WEB, CircleInvite, CircleMemberInfo, CircleRole, EmergencyContact } from "../../lib/api";
+import { api, WEB, CircleInvite, CircleMemberInfo, CircleRole, EmergencyContact, SharingBasis } from "../../lib/api";
+import { SHARING_LABELS } from "../../lib/files";
 import { callNumber, confirm, errorText, notify, openDirections, openSms, openWhatsApp } from "../../lib/actions";
 import { useCircle } from "../../lib/useCircle";
 import { ago, firstName } from "../../lib/tasks";
@@ -30,7 +31,14 @@ export default function CircleScreen() {
   const { data, user, loading, refreshing, refresh, reload, error, role, canEdit } = useCircle();
   const toast = useToast();
   const [editingRecipient, setEditingRecipient] = useState(false);
-  const [recipientForm, setRecipientForm] = useState({ name: "", prefs: "", sharing: "", address: "", directions: "" });
+  const [recipientForm, setRecipientForm] = useState({
+    name: "",
+    prefs: "",
+    sharing: "",
+    address: "",
+    directions: "",
+    basis: null as SharingBasis | null,
+  });
   const [inviting, setInviting] = useState(false);
   const [phone, setPhone] = useState("+27 ");
   const [inviteRole, setInviteRole] = useState<"MEMBER" | "VIEWER">("MEMBER");
@@ -69,6 +77,7 @@ export default function CircleScreen() {
       sharing: circle.sharingAgreement ?? "",
       address: circle.homeAddress ?? "",
       directions: circle.homeDirections ?? "",
+      basis: circle.sharingBasis ?? null,
     });
     setEditingRecipient(true);
   }
@@ -190,6 +199,17 @@ export default function CircleScreen() {
               onChange={(v) => setRecipientForm((f) => ({ ...f, prefs: v }))}
               multiline
             />
+            <Text style={TYPE.label}>How you have permission to share</Text>
+            <View style={styles.rowWrap}>
+              {(Object.keys(SHARING_LABELS) as SharingBasis[]).map((b) => (
+                <Chip
+                  key={b}
+                  label={SHARING_LABELS[b]}
+                  selected={recipientForm.basis === b}
+                  onPress={() => setRecipientForm((f) => ({ ...f, basis: f.basis === b ? null : b }))}
+                />
+              ))}
+            </View>
             <Field
               label={`What ${recipientFirst} agreed to share`}
               placeholder="e.g. Plan, tasks and contacts. Not documents."
@@ -222,6 +242,7 @@ export default function CircleScreen() {
                         careRecipientName: recipientForm.name.trim() || circle.careRecipientName,
                         recipientPreferences: recipientForm.prefs.trim() || null,
                         sharingAgreement: recipientForm.sharing.trim() || null,
+                        sharingBasis: recipientForm.basis,
                         homeAddress: recipientForm.address.trim() || null,
                         homeDirections: recipientForm.directions.trim() || null,
                       }),
@@ -242,6 +263,7 @@ export default function CircleScreen() {
               <Text style={styles.recipientLine}>
                 {circle.sharingAgreement ? `Agreed to share: ${circle.sharingAgreement}` : `What ${recipientFirst} agreed to share isn't recorded yet.`}
               </Text>
+              {!!circle.sharingBasis && <Text style={styles.recipientLine}>Basis: {SHARING_LABELS[circle.sharingBasis]}</Text>}
             </View>
             {circle.homeAddress ? (
               <View style={styles.home}>

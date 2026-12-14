@@ -79,7 +79,8 @@ router.get("/privacy", (_req, res) => {
 <tr><td>Your phone number, if you add it</td><td>So family in your circle can call or WhatsApp you</td></tr>
 <tr><td>About the person being cared for: their name, preferences, home address and how to find the house, and what they agreed to share</td><td>So the family can plan care, find the house and tell an ambulance where to go</td></tr>
 <tr><td>Tasks, notes, care updates (including how the person is doing), emergency contacts and invites</td><td>This is the shared plan the circle uses</td></tr>
-<tr><td>A notification token for your phone, if you turn notifications on</td><td>To tell you when someone needs you</td></tr>
+<tr><td>Documents you upload, such as clinic letters or ID copies. Stored encrypted; only the people chosen can open them</td><td>So the right family members can find them when needed</td></tr>
+<tr><td>A notification token for your phone, if you turn notifications on, and your quiet hours and notification choices</td><td>To tell you when someone needs you, at times that suit you</td></tr>
 <tr><td>Crash reports, without your name, email or the content you entered</td><td>To find and fix problems</td></tr>
 </table>
 <p>We do not collect your location, contacts, photos or advertising identifiers. We do not sell personal information or use it for advertising.</p>
@@ -102,12 +103,12 @@ router.get("/privacy", (_req, res) => {
 <p>We keep your information while you have an account. When you delete your account, your details are removed straight away and from backups within 30 days. A circle's shared plan stays with the rest of the family, without you as a member; if you were the only member, the circle is deleted too.</p>
 
 <h2>Your rights</h2>
-<p>You can see and correct your details in the app at any time, and <a href="/delete-account">delete your account</a>. You can also ask us what we hold about you, object to how we use it, or complain to the Information Regulator of South Africa (<a href="https://inforegulator.org.za">inforegulator.org.za</a>).</p>
+<p>You can see and correct your details in the app at any time, download a copy of your data (Your account → Download my data), and <a href="/delete-account">delete your account</a>. You can also ask us what we hold about you, object to how we use it, or complain to the Information Regulator of South Africa (<a href="https://inforegulator.org.za">inforegulator.org.za</a>).</p>
 
 <h2>Children</h2>
 <p>CareConnect is for adults. Accounts are not meant for anyone under 18.</p>
 
-<h2>Contact</h2>
+<h2 id="contact">Contact</h2>
 <p>${io ? `Information Officer: ${esc(io)}<br>` : ""}Email: ${contactLine()}</p>
 <p class="meta">If we change this policy, we will update the date above and tell you in the app.</p>
 `

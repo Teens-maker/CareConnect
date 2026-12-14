@@ -40,7 +40,7 @@ before(async () => {
   const url = process.env.DATABASE_URL ?? "";
   assert.ok(/test/i.test(url), "Refusing to run: DATABASE_URL must point at a test database (its name must contain 'test')");
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "ShoppingItem","TaskSeries","PushToken","PasswordReset","TaskEvent","HandoffNote","EmergencyContact","CircleInvite","CareShift","CircleMember","CareCircle","User" CASCADE'
+    'TRUNCATE "DocumentVersion","Document","ConsentRecord","NotificationJob","ShoppingItem","TaskSeries","PushToken","PasswordReset","TaskEvent","HandoffNote","EmergencyContact","CircleInvite","CareShift","CircleMember","CareCircle","User" CASCADE'
   );
   const { createApp } = await import("../src/app");
   server = createApp().listen(0);
@@ -496,6 +496,118 @@ describe("Appointments with lifts, and the shopping list", () => {
     assert.equal((await call("DELETE", shop(`/${b.body.id}`), undefined, H.token)).status, 200, "the person who added it can remove it");
     const c = await call("POST", shop(), { name: "Milk" }, C.token);
     assert.equal((await call("DELETE", shop(`/${c.body.id}`), undefined, H.token)).status, 403);
+  });
+});
+
+describe("Documents, activity, consent, notification choices and export", () => {
+  let C: { token: string; id: string };
+  let H: { token: string; id: string };
+  let O: { token: string; id: string };
+  let circleId = "";
+  const docs = (path = "") => `/api/circles/${circleId}/documents${path}`;
+  const PDF = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.from("clinic letter for Gogo, page 1"), Buffer.alloc(2000, 7)]);
+
+  async function upload(token: string, body: Buffer, query: string, name = "letter.pdf") {
+    const res = await fetch(`${base}${docs(`/upload?${query}`)}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream", "X-File-Name": name },
+      body,
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  }
+
+  before(async () => {
+    C = await register("Lindiwe Coordinator", "lindiwe@test.co.za");
+    H = await register("Musa Helper", "musa@test.co.za");
+    O = await register("Other Helper", "other@test.co.za");
+    const created = await call(
+      "POST",
+      "/api/circles",
+      { name: "Ouma's circle", careRecipientName: "Ouma Grace", sharingBasis: "AGREED", sharingAgreement: "Clinic dates and medicines, not finances" },
+      C.token
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    circleId = created.body.id;
+    for (const p of [H, O]) await call("POST", "/api/circles/join", { inviteCode: created.body.inviteCode }, p.token);
+  });
+
+  it("stores documents encrypted, checks the real file type, and only shows them to the right people", async () => {
+    const r = await upload(C.token, PDF, `title=${encodeURIComponent("Clinic referral letter")}&category=MEDICAL&visibility=SELECTED&allowed=${H.id}`);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.current.mimeType, "application/pdf");
+    const id = r.body.id as string;
+
+    const stored = await prisma.documentVersion.findFirstOrThrow({ where: { documentId: id } });
+    assert.ok(!Buffer.from(stored.data).includes(Buffer.from("clinic letter")), "the file is not stored in plain form");
+
+    const asHelper = await fetch(`${base}${docs(`/${id}/download`)}`, { headers: { Authorization: `Bearer ${H.token}` } });
+    assert.equal(asHelper.status, 200);
+    assert.ok(Buffer.from(await asHelper.arrayBuffer()).equals(PDF), "the chosen person gets the exact file back");
+    assert.equal(asHelper.headers.get("cache-control"), "private, no-store");
+
+    assert.equal((await call("GET", docs(), undefined, O.token)).body.length, 0, "someone not chosen doesn't see it listed");
+    const asOther = await fetch(`${base}${docs(`/${id}/download`)}`, { headers: { Authorization: `Bearer ${O.token}` } });
+    assert.equal(asOther.status, 404, "or open it, even with its id");
+
+    const exe = await upload(C.token, Buffer.concat([Buffer.from("MZ"), Buffer.alloc(100)]), "title=Invoice&category=OTHER", "invoice.pdf");
+    assert.equal(exe.status, 415, "a program renamed to .pdf is refused");
+    const big = await upload(C.token, Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(10 * 1024 * 1024 + 10)]), "title=Big&category=OTHER");
+    assert.equal(big.status, 413);
+
+    assert.equal((await upload(H.token, PDF, `documentId=${id}`)).status, 403, "only the uploader or a coordinator replaces it");
+    const v2 = await upload(C.token, Buffer.concat([PDF, Buffer.from("page 2")]), `documentId=${id}`);
+    assert.equal(v2.status, 201);
+    assert.equal(v2.body.current.version, 2);
+    assert.equal(v2.body.versions.length, 2, "the earlier version is kept");
+  });
+
+  it("shows task history, care updates and visible documents in the activity feed", async () => {
+    await call("POST", `/api/circles/${circleId}/shifts`, { title: "Clinic visit", scheduledAt: new Date(Date.now() + 3600_000).toISOString() }, C.token);
+    await call("POST", `/api/circles/${circleId}/handoffs`, { summary: "Ouma had a good morning", mood: "GOOD" }, H.token);
+    const forHelper = await call("GET", `/api/circles/${circleId}/activity`, undefined, H.token);
+    assert.equal(forHelper.status, 200, JSON.stringify(forHelper.body));
+    const kinds = new Set(forHelper.body.items.map((i: any) => i.kind));
+    assert.ok(kinds.has("task") && kinds.has("update") && kinds.has("document"));
+    const forOther = await call("GET", `/api/circles/${circleId}/activity`, undefined, O.token);
+    assert.ok(!forOther.body.items.some((i: any) => i.kind === "document"), "documents someone can't see don't show in their feed");
+  });
+
+  it("keeps a history of the sharing basis, for coordinators only", async () => {
+    assert.equal((await call("PUT", `/api/circles/${circleId}/recipient`, { sharingBasis: "MAYBE" }, C.token)).status, 400);
+    await call("PUT", `/api/circles/${circleId}/recipient`, { sharingBasis: "SELF", sharingAgreement: "Everything except finances" }, C.token);
+    await call("PUT", `/api/circles/${circleId}/recipient`, { recipientPreferences: "Tea at 10" }, C.token);
+    const history = await call("GET", `/api/circles/${circleId}/consent`, undefined, C.token);
+    assert.equal(history.body.length, 2, "one record at creation, one for the change; unrelated edits add none");
+    assert.equal(history.body[0].basis, "SELF");
+    assert.equal(history.body[0].actor.name, "Lindiwe Coordinator");
+    assert.equal((await call("GET", `/api/circles/${circleId}/consent`, undefined, H.token)).status, 403);
+  });
+
+  it("saves notification choices and holds non-urgent ones during quiet hours", async () => {
+    assert.equal((await call("PATCH", "/api/me/preferences", { quietStart: "22:00" }, H.token)).status, 400, "needs both ends");
+    assert.equal((await call("PATCH", "/api/me/preferences", { quietStart: "25:00", quietEnd: "07:00" }, H.token)).status, 400);
+    const saved = await call("PATCH", "/api/me/preferences", { quietStart: "22:00", quietEnd: "07:00", notifyUpdates: false }, H.token);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.quietEnd, "07:00");
+
+    const { deliveryPlan } = await import("../src/lib/push");
+    const prefs = { timezone: "Africa/Johannesburg", quietStart: "22:00", quietEnd: "07:00", notifyAsked: true, notifyReminders: true, notifyUpdates: false };
+    const night = new Date("2026-12-14T21:30:00Z"); // 23:30 in Johannesburg
+    assert.equal((deliveryPlan(prefs, "reminder", night) as Date).toISOString(), "2026-12-15T05:00:00.000Z", "held until 07:00");
+    assert.equal(deliveryPlan(prefs, "urgent", night), "send", "a call for help is never held");
+    assert.equal(deliveryPlan(prefs, "update", new Date("2026-12-14T10:00:00Z")), "skip", "turned off");
+    assert.equal(deliveryPlan(prefs, "asked", new Date("2026-12-14T10:00:00Z")), "send");
+  });
+
+  it("exports what a person can see, without documents they can't", async () => {
+    const mine = await call("GET", "/api/me/export", undefined, H.token);
+    assert.equal(mine.status, 200);
+    const circle = mine.body.circles.find((c: any) => c.name === "Ouma's circle");
+    assert.ok(circle.tasks.length >= 1);
+    assert.equal(circle.documents.length, 1);
+    assert.equal(mine.body.account.email, "musa@test.co.za");
+    const other = await call("GET", "/api/me/export", undefined, O.token);
+    assert.equal(other.body.circles.find((c: any) => c.name === "Ouma's circle").documents.length, 0);
   });
 });
 

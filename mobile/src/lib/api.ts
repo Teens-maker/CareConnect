@@ -163,6 +163,7 @@ export interface TodayResponse {
     careRecipientName: string;
     recipientPreferences?: string | null;
     sharingAgreement?: string | null;
+    sharingBasis?: SharingBasis | null;
     homeAddress?: string | null;
     homeDirections?: string | null;
     inviteCode: string;
@@ -174,6 +175,62 @@ export interface TodayResponse {
   };
   /** Items on the shopping list nobody has bought yet. */
   shoppingOpen?: number;
+}
+
+export type DocumentCategory = "MEDICAL" | "ID" | "LEGAL" | "INSURANCE" | "OTHER";
+export type DocumentVisibility = "ALL" | "COORDINATORS" | "SELECTED";
+
+export interface DocumentVersionInfo {
+  id: string;
+  version: number;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  createdAt: string;
+  uploadedBy: { id: string; name: string } | null;
+}
+
+export interface CareDocument {
+  id: string;
+  title: string;
+  category: DocumentCategory;
+  visibility: DocumentVisibility;
+  allowedUserIds: string[];
+  createdAt: string;
+  updatedAt: string;
+  uploadedBy: { id: string; name: string } | null;
+  current: DocumentVersionInfo | null;
+  versions: DocumentVersionInfo[];
+}
+
+export interface ActivityItem {
+  id: string;
+  kind: "task" | "update" | "document";
+  type: string;
+  message?: string | null;
+  createdAt: string;
+  actor: { id: string; name: string };
+  task?: { id: string; title: string; category: ShiftCategory };
+  document?: { id: string; title: string };
+}
+
+export interface Preferences {
+  timezone: string;
+  quietStart: string | null;
+  quietEnd: string | null;
+  notifyAsked: boolean;
+  notifyReminders: boolean;
+  notifyUpdates: boolean;
+}
+
+export type SharingBasis = "SELF" | "AGREED" | "REPRESENTATIVE" | "OTHER";
+
+export interface ConsentRecord {
+  id: string;
+  basis?: SharingBasis | null;
+  agreement?: string | null;
+  createdAt: string;
+  actor: { id: string; name: string } | null;
 }
 
 export interface ShoppingItem {
@@ -255,6 +312,16 @@ export async function getActiveCircleId(): Promise<string | null> {
   return AsyncStorage.getItem(CIRCLE_KEY);
 }
 
+/** For file uploads and downloads that can't go through `request` (they aren't JSON). */
+export async function authHeader(): Promise<Record<string, string>> {
+  const token = await tokenStore.get();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export function apiUrl(path: string) {
+  return `${API_URL}${path}`;
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = await tokenStore.get();
   const headers: Record<string, string> = {
@@ -301,8 +368,8 @@ export const api = {
   updateMe: (data: { name?: string; phone?: string | null }) => patch<User>("/api/me", data),
 
   listCircles: () => request<CareCircleSummary[]>("/api/circles"),
-  createCircle: (name: string, careRecipientName: string) =>
-    post<CareCircleSummary>("/api/circles", { name, careRecipientName }),
+  createCircle: (name: string, careRecipientName: string, sharingBasis?: SharingBasis | null) =>
+    post<CareCircleSummary>("/api/circles", { name, careRecipientName, sharingBasis: sharingBasis ?? undefined }),
   joinCircle: (inviteCode: string) =>
     post<{ message: string; circle: CareCircleSummary }>("/api/circles/join", { inviteCode }),
   getToday: (circleId: string) => request<TodayResponse>(`/api/circles/${circleId}/today`),
@@ -313,6 +380,7 @@ export const api = {
       careRecipientName?: string;
       recipientPreferences?: string | null;
       sharingAgreement?: string | null;
+      sharingBasis?: SharingBasis | null;
       homeAddress?: string | null;
       homeDirections?: string | null;
     }
@@ -367,6 +435,21 @@ export const api = {
   shoppingAction: (circleId: string, item: ShoppingItem, action: "claim" | "unclaim" | "bought" | "unbought") =>
     post<ShoppingItem>(`/api/circles/${circleId}/shopping/${item.id}/actions`, { action, expectedRevision: item.revision }),
   removeShoppingItem: (circleId: string, itemId: string) => del(`/api/circles/${circleId}/shopping/${itemId}`),
+  listDocuments: (circleId: string) => request<CareDocument[]>(`/api/circles/${circleId}/documents`),
+  updateDocument: (
+    circleId: string,
+    docId: string,
+    changes: { title?: string; category?: DocumentCategory; visibility?: DocumentVisibility; allowedUserIds?: string[] }
+  ) => patch<CareDocument>(`/api/circles/${circleId}/documents/${docId}`, changes),
+  deleteDocument: (circleId: string, docId: string) => del(`/api/circles/${circleId}/documents/${docId}`),
+  getActivity: (circleId: string, before?: string) =>
+    request<{ items: ActivityItem[]; next: string | null }>(
+      `/api/circles/${circleId}/activity${before ? `?before=${encodeURIComponent(before)}` : ""}`
+    ),
+  getConsent: (circleId: string) => request<ConsentRecord[]>(`/api/circles/${circleId}/consent`),
+  getPreferences: () => request<Preferences>("/api/me/preferences"),
+  updatePreferences: (changes: Partial<Preferences>) => patch<Preferences>("/api/me/preferences", changes),
+  exportData: () => request<Record<string, unknown>>("/api/me/export"),
   stopRepeating: (circleId: string, shiftId: string, from: "this" | "after") =>
     post<CareShift>(`/api/circles/${circleId}/shifts/${shiftId}/stop-repeating`, { from }),
   getTask: (circleId: string, shiftId: string) =>

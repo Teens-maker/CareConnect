@@ -1,11 +1,38 @@
 import { useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Linking, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
-import { api, replaceToken, saveUser } from "../lib/api";
+import { api, Preferences, replaceToken, saveUser, WEB } from "../lib/api";
 import { confirm, errorText, signOut } from "../lib/actions";
+import { enablePush, pushState, PushState } from "../lib/notifications";
+import { saveExport } from "../lib/files";
 import { COLORS, FONTS, RADIUS, SPACE, TOUCH, TYPE } from "../lib/theme";
 import { useToast } from "../components/Toast";
-import { Banner, Button } from "../components/ui";
+import { Banner, Button, Chip } from "../components/ui";
+
+const QUIET = [
+  { label: "Off", start: null, end: null },
+  { label: "21:00–06:00", start: "21:00", end: "06:00" },
+  { label: "22:00–07:00", start: "22:00", end: "07:00" },
+  { label: "23:00–07:00", start: "23:00", end: "07:00" },
+] as const;
+
+function Toggle({ label, hint, value, onChange }: { label: string; hint: string; value: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <View style={styles.toggle}>
+      <View style={{ flex: 1 }}>
+        <Text style={TYPE.bodyStrong}>{label}</Text>
+        <Text style={TYPE.meta}>{hint}</Text>
+      </View>
+      <Switch
+        accessibilityLabel={label}
+        value={value}
+        onValueChange={onChange}
+        trackColor={{ true: COLORS.primary, false: COLORS.borderStrong }}
+        thumbColor={Platform.OS === "android" ? COLORS.surface : undefined}
+      />
+    </View>
+  );
+}
 
 function Field(props: {
   label: string;
@@ -46,6 +73,36 @@ export default function AccountScreen() {
   const [showDelete, setShowDelete] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<Preferences | null>(null);
+  const [push, setPush] = useState<PushState>("unsupported");
+
+  useEffect(() => {
+    api.getPreferences().then(setPrefs).catch(() => undefined);
+    pushState().then(setPush);
+  }, []);
+
+  async function savePrefs(changes: Partial<Preferences>) {
+    if (!prefs) return;
+    setPrefs({ ...prefs, ...changes });
+    try {
+      setPrefs(await api.updatePreferences(changes));
+    } catch (err) {
+      setProblem(errorText(err));
+      api.getPreferences().then(setPrefs).catch(() => undefined);
+    }
+  }
+
+  async function turnOnPush() {
+    const problemText = await enablePush(true);
+    if (problemText) setProblem(problemText);
+    setPush(await pushState());
+  }
+
+  const exportData = () =>
+    run("export", async () => {
+      await saveExport(await api.exportData());
+      toast("Your data is ready.");
+    });
 
   useEffect(() => {
     api
@@ -128,6 +185,43 @@ export default function AccountScreen() {
       </View>
 
       <Text accessibilityRole="header" style={TYPE.section}>
+        Notifications
+      </Text>
+      <View style={styles.card}>
+        {push === "on" ? (
+          <Text style={[TYPE.meta, { color: COLORS.doneText }]}>Notifications are on for this phone.</Text>
+        ) : push === "unsupported" ? (
+          <Text style={TYPE.meta}>This device can't receive notifications. Everything still shows in the app.</Text>
+        ) : (
+          <>
+            <Banner tone="attention" icon="notifications-off-outline" text="Notifications are off on this phone, so you won't be told when someone needs you. Tasks still show in the app." />
+            <Button label="Turn on notifications" variant="secondary" onPress={turnOnPush} />
+          </>
+        )}
+        {prefs && (
+          <>
+            <Toggle label="When I'm asked to help" hint="Someone asks you to do a task" value={prefs.notifyAsked} onChange={(v) => savePrefs({ notifyAsked: v })} />
+            <Toggle label="Reminders" hint="Something you have is due" value={prefs.notifyReminders} onChange={(v) => savePrefs({ notifyReminders: v })} />
+            <Toggle label="Circle updates" hint="Declines, cancellations, overdue tasks" value={prefs.notifyUpdates} onChange={(v) => savePrefs({ notifyUpdates: v })} />
+            <Text style={TYPE.bodyStrong}>Quiet hours</Text>
+            <View style={styles.wrap}>
+              {QUIET.map((q) => (
+                <Chip
+                  key={q.label}
+                  label={q.label}
+                  selected={prefs.quietStart === q.start && prefs.quietEnd === q.end}
+                  onPress={() => savePrefs({ quietStart: q.start, quietEnd: q.end })}
+                />
+              ))}
+            </View>
+            <Text style={TYPE.meta}>
+              During quiet hours notifications wait until the morning. A call for help from your circle always comes through.
+            </Text>
+          </>
+        )}
+      </View>
+
+      <Text accessibilityRole="header" style={TYPE.section}>
         Password
       </Text>
       <View style={styles.card}>
@@ -142,6 +236,16 @@ export default function AccountScreen() {
       <View style={styles.card}>
         <Text style={TYPE.body}>Lost a phone? Sign out of CareConnect on every phone at once.</Text>
         <Button label="Sign out everywhere" variant="secondary" onPress={signOutEverywhere} loading={busy === "everywhere"} />
+      </View>
+
+      <Text accessibilityRole="header" style={TYPE.section}>
+        Your data
+      </Text>
+      <View style={styles.card}>
+        <Text style={TYPE.body}>Download a copy of what CareConnect holds that you can see: your details, your circles, tasks, updates and contacts.</Text>
+        <Button label="Download my data" icon="download-outline" variant="secondary" onPress={exportData} loading={busy === "export"} />
+        <Text style={TYPE.body}>Worried about how someone in a circle is treating you or the person being cared for? Contact CareConnect directly. Nobody in your circle is told.</Text>
+        <Button label="Get help privately" icon="shield-outline" variant="quiet" onPress={() => Linking.openURL(`${WEB.privacy}#contact`)} />
       </View>
 
       <Text accessibilityRole="header" style={TYPE.section}>
@@ -163,6 +267,8 @@ export default function AccountScreen() {
 }
 
 const styles = StyleSheet.create({
+  toggle: { flexDirection: "row", alignItems: "center", gap: SPACE.md, minHeight: 48 },
+  wrap: { flexDirection: "row", flexWrap: "wrap", gap: SPACE.sm },
   content: { padding: SPACE.xl, gap: SPACE.md, paddingBottom: 48 },
   card: {
     gap: SPACE.md,

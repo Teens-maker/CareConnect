@@ -23,6 +23,14 @@ model User {
   taskEvents      TaskEvent[]
   passwordResets  PasswordReset[]
   pushTokens      PushToken[]
+  // Notification choices. Quiet hours hold non-urgent notifications until they end.
+  timezone        String          @default("Africa/Johannesburg")
+  quietStart      String? // "HH:MM", null = no quiet hours
+  quietEnd        String?
+  notifyAsked     Boolean         @default(true)
+  notifyReminders Boolean         @default(true)
+  notifyUpdates   Boolean         @default(true)
+  pendingPushes   NotificationJob[]
 }
 
 model CareCircle {
@@ -37,6 +45,8 @@ model CareCircle {
   homeAddress          String?
   // How to find the house: gate colour, landmarks, who has the key
   homeDirections       String?
+  // How the coordinator has permission to share: SELF | AGREED | REPRESENTATIVE | OTHER
+  sharingBasis         String?
   // Repeating tasks and reminders are worked out in this time zone
   timezone             String             @default("Africa/Johannesburg")
   inviteCode           String             @unique
@@ -49,6 +59,8 @@ model CareCircle {
   taskEvents           TaskEvent[]
   series               TaskSeries[]
   shoppingItems        ShoppingItem[]
+  consentRecords       ConsentRecord[]
+  documents            Document[]
 }
 
 model CircleMember {
@@ -240,4 +252,72 @@ model ShoppingItem {
   circle      CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
 
   @@index([circleId, boughtAt])
+}
+
+/// A notification held back by quiet hours, sent by the background worker when they end.
+model NotificationJob {
+  id        String    @id @default(cuid())
+  kind      String
+  title     String
+  body      String
+  data      Json?
+  urgent    Boolean   @default(false)
+  sendAfter DateTime
+  sentAt    DateTime?
+  createdAt DateTime  @default(now())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([sentAt, sendAfter])
+}
+
+/// Append-only record of what the person being cared for agreed to share, and on what basis.
+model ConsentRecord {
+  id            String     @id @default(cuid())
+  basis         String?
+  agreement     String?
+  policyVersion String
+  actorId       String
+  createdAt     DateTime   @default(now())
+  circleId      String
+  circle        CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+
+  @@index([circleId, createdAt])
+}
+
+/// A file kept for the circle. Contents are encrypted (AES-256-GCM) and only served
+/// through the API after checking the person may see it.
+model Document {
+  id             String            @id @default(cuid())
+  title          String
+  category       String // MEDICAL | ID | LEGAL | INSURANCE | OTHER
+  // ALL (everyone in the circle) | COORDINATORS | SELECTED (uploader + chosen people)
+  visibility     String            @default("ALL")
+  allowedUserIds String[]
+  uploadedById   String
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  circleId       String
+  circle         CareCircle        @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  versions       DocumentVersion[]
+
+  @@index([circleId])
+}
+
+model DocumentVersion {
+  id           String   @id @default(cuid())
+  version      Int
+  fileName     String
+  mimeType     String
+  size         Int
+  sha256       String
+  iv           Bytes
+  tag          Bytes
+  data         Bytes
+  uploadedById String
+  createdAt    DateTime @default(now())
+  documentId   String
+  document     Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, version])
 }
