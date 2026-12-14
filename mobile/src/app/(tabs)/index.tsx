@@ -49,7 +49,7 @@ function whenText(iso: string) {
 }
 
 export default function TodayScreen() {
-  const { data, user, loading, refreshing, refresh, reload, error, updatedAt, role, canEdit } = useCircle();
+  const { data, user, loading, refreshing, refresh, reload, error, updatedAt, syncing, role, canEdit } = useCircle();
   const toast = useToast();
   const [language] = useGreetingLanguage();
   const meId = user?.id;
@@ -201,7 +201,7 @@ export default function TodayScreen() {
           <Text style={[TYPE.meta, { fontSize: 16, flexShrink: 1 }]}>
             {greetingFor(language)}, {firstName(user?.name)}
           </Text>
-          <SyncStatus updatedAt={updatedAt} offline={!!error?.isOffline} />
+          <SyncStatus updatedAt={updatedAt} offline={!!error?.isOffline} syncing={syncing} />
         </View>
         <Text accessibilityRole="header" style={TYPE.display}>
           {headline}

@@ -165,6 +165,9 @@ export async function clearSession() {
   await tokenStore.clear();
   // Also remove a token left in AsyncStorage by older versions of the app.
   await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY, CIRCLE_KEY]);
+  // Saved circle data belongs to this person: it goes when they sign out.
+  const { forgetCircleCache } = await import("./cache");
+  await forgetCircleCache();
 }
 
 export async function setActiveCircleId(circleId: string) {

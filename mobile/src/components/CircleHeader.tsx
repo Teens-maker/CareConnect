@@ -80,7 +80,7 @@ export function AddTaskButton({ date }: { date?: string }) {
   );
 }
 
-export function SyncStatus({ updatedAt, offline }: { updatedAt: Date | null; offline: boolean }) {
+export function SyncStatus({ updatedAt, offline, syncing }: { updatedAt: Date | null; offline: boolean; syncing?: boolean }) {
   if (offline) {
     return (
       <View style={styles.sync} accessibilityLabel="Offline. Showing saved information.">
@@ -90,6 +90,15 @@ export function SyncStatus({ updatedAt, offline }: { updatedAt: Date | null; off
     );
   }
   if (!updatedAt) return null;
+  // Only worth saying when what is on screen is more than a minute old.
+  if (syncing && Date.now() - updatedAt.getTime() > 60_000) {
+    return (
+      <View style={styles.sync} accessibilityLabel="Showing saved information while updating">
+        <Ionicons name="sync-outline" size={16} color={COLORS.textMuted} />
+        <Text style={styles.syncText}>Updating…</Text>
+      </View>
+    );
+  }
   return (
     <View style={styles.sync}>
       <Ionicons name="checkmark" size={16} color={COLORS.done} />
