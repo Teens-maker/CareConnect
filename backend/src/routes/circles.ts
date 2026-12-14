@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { extendDueSeries } from "../lib/series";
+import { reportError } from "../lib/monitoring";
 import crypto from "crypto";
 import { prisma } from "../lib/prisma";
 import { requireAuth, AuthRequest } from "../middleware/auth";
@@ -122,6 +124,9 @@ router.get("/:circleId/today", async (req: AuthRequest, res) => {
     const circleId = String(req.params.circleId);
     const membership = await requireMember(req.userId!, circleId);
     const isCoordinator = membership.role === "COORDINATOR";
+
+    // Make sure repeating tasks exist a few weeks ahead (normally the worker has done this).
+    await extendDueSeries(circleId).catch((error) => reportError(error, "Extend series"));
 
     // Open tasks, plus anything from the last 14 days and the next 60.
     const from = new Date(Date.now() - 14 * 24 * 3600 * 1000);

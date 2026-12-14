@@ -16,11 +16,40 @@ const USER_KEY = "careconnect_user";
 const CIRCLE_KEY = "careconnect_active_circle_id";
 
 export type ShiftCategory = "MEDICATION" | "SHIFT" | "APPOINTMENT" | "ERRAND";
-export type ShiftStatus = "SCHEDULED" | "COMPLETED" | "MISSED";
+export type ShiftStatus = "SCHEDULED" | "COMPLETED" | "CANCELLED";
 export type Ownership = "UNASSIGNED" | "ASKED" | "ACCEPTED";
 export type HandoffMood = "GOOD" | "FAIR" | "NEEDS_ATTENTION";
 export type CircleRole = "COORDINATOR" | "MEMBER" | "VIEWER";
-export type TaskAction = "accept" | "decline" | "claim" | "release" | "ask" | "complete" | "reopen" | "remind";
+export type TaskAction =
+  | "accept"
+  | "decline"
+  | "claim"
+  | "release"
+  | "ask"
+  | "complete"
+  | "reopen"
+  | "remind"
+  | "acknowledge"
+  | "cancel"
+  | "amend";
+
+export interface Repeat {
+  frequency: "DAILY" | "WEEKLY";
+  /** 0 = Sunday … 6 = Saturday */
+  weekdays?: number[];
+  /** Last day, "YYYY-MM-DD" */
+  until?: string | null;
+}
+
+export interface TaskSeriesInfo {
+  id: string;
+  frequency: "DAILY" | "WEEKLY";
+  weekdays: number[];
+  timeOfDay: string;
+  endDate?: string | null;
+  ownership: Ownership;
+  assigneeId?: string | null;
+}
 
 export interface User {
   id: string;
@@ -50,13 +79,42 @@ export interface CareShift {
   askedAt?: string | null;
   completedAt?: string | null;
   createdById?: string | null;
+  respondBy?: string | null;
+  result?: "DONE" | "NOT_DONE" | null;
+  outcome?: string | null;
+  cancelledAt?: string | null;
+  cancelReason?: string | null;
+  remindedAt?: string | null;
+  overdueAt?: string | null;
+  acknowledgedAt?: string | null;
+  source?: string | null;
+  seriesId?: string | null;
+  seriesKey?: string | null;
+  series?: TaskSeriesInfo | null;
   assignee?: { id: string; name: string; phone?: string | null } | null;
   completedBy?: { id: string; name: string } | null;
 }
 
 export interface TaskEvent {
   id: string;
-  type: "CREATED" | "ASKED" | "ACCEPTED" | "DECLINED" | "CLAIMED" | "RELEASED" | "COMPLETED" | "REOPENED" | "REMINDED" | "NOTE";
+  type:
+    | "CREATED"
+    | "ASKED"
+    | "ACCEPTED"
+    | "DECLINED"
+    | "CLAIMED"
+    | "RELEASED"
+    | "COMPLETED"
+    | "REOPENED"
+    | "REMINDED"
+    | "NOTE"
+    | "EXPIRED"
+    | "CANCELLED"
+    | "ACKNOWLEDGED"
+    | "AMENDED"
+    | "EDITED"
+    | "REMINDER_SENT"
+    | "OVERDUE_ALERT";
   message?: string | null;
   createdAt: string;
   actor: { id: string; name: string };
@@ -262,15 +320,35 @@ export const api = {
       assigneeId?: string | null;
       notes?: string;
       location?: string;
+      source?: string;
+      repeat?: Repeat | null;
+      respondBy?: string | null;
     }
   ) => post<CareShift>(`/api/circles/${circleId}/shifts`, payload),
+  editShift: (
+    circleId: string,
+    shift: CareShift,
+    changes: { title?: string; notes?: string | null; location?: string | null; source?: string | null; scheduledAt?: string },
+    scope: "this" | "future" = "this"
+  ) => patch<CareShift>(`/api/circles/${circleId}/shifts/${shift.id}`, { ...changes, scope, expectedRevision: shift.revision }),
+  stopRepeating: (circleId: string, shiftId: string, from: "this" | "after") =>
+    post<CareShift>(`/api/circles/${circleId}/shifts/${shiftId}/stop-repeating`, { from }),
   getTask: (circleId: string, shiftId: string) =>
     request<{ shift: CareShift; events: TaskEvent[] }>(`/api/circles/${circleId}/shifts/${shiftId}`),
   taskAction: (
     circleId: string,
     shift: CareShift,
     action: TaskAction,
-    extra: { assigneeId?: string; reason?: string; via?: string } = {}
+    extra: {
+      assigneeId?: string;
+      reason?: string;
+      via?: string;
+      scope?: "series";
+      respondBy?: string | null;
+      result?: "DONE" | "NOT_DONE";
+      outcome?: string;
+      note?: string;
+    } = {}
   ) =>
     post<CareShift>(`/api/circles/${circleId}/shifts/${shift.id}/actions`, {
       action,

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import type { CareShift } from "../../lib/api";
-import { runTaskAction } from "../../lib/actions";
+import { runTaskAction, checkTask } from "../../lib/actions";
 import { canComplete, isOpen } from "../../lib/tasks";
 import { useToast } from "../../components/Toast";
 import { useCircle } from "../../lib/useCircle";
@@ -50,8 +50,7 @@ export default function PlanScreen() {
   const shifts = [...data.circle.shifts].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
   const onDay = (d: Date) => shifts.filter((s) => isSameDay(new Date(s.scheduledAt), d));
   const agenda = onDay(selected);
-  const onCheck = (s: CareShift) =>
-    runTaskAction(data.circle.id, s, isOpen(s) ? "complete" : "reopen", { toast, reload });
+  const onCheck = (s: CareShift) => checkTask(data.circle.id, s, { toast, reload });
   const flagged = (s: CareShift) => isOpen(s) && s.ownership !== "ACCEPTED";
   const unresolvedToday = agenda.filter(flagged).length;
   const monthLabel = days[0].toLocaleDateString([], { month: "long", year: "numeric" });

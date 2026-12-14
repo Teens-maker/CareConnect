@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import type { CareShift } from "../../lib/api";
-import { openDirections, openWhatsApp, runTaskAction } from "../../lib/actions";
+import { openDirections, openWhatsApp, runTaskAction, checkTask } from "../../lib/actions";
 import { useCircle } from "../../lib/useCircle";
 import { greetingFor, useGreetingLanguage, useSetupHidden } from "../../lib/settings";
 import { dismissPushPrompt, enablePush, pushState, PushState } from "../../lib/notifications";
@@ -124,7 +124,7 @@ export default function TodayScreen() {
   const circleId = data.circle.id;
   const act = (s: CareShift, action: Parameters<typeof runTaskAction>[2], message?: string) =>
     runTaskAction(circleId, s, action, { toast, reload, message });
-  const onCheck = (s: CareShift) => act(s, isOpen(s) ? "complete" : "reopen");
+  const onCheck = (s: CareShift) => checkTask(circleId, s, { toast, reload });
   const { hero } = view;
   const n = view.needsMe;
   const headline =

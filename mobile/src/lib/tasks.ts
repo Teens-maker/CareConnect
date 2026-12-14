@@ -3,7 +3,41 @@ import type { CareShift, CircleRole } from "./api";
 export const firstName = (name?: string | null) => name?.trim().split(/\s+/)[0] || "Someone";
 
 export function isOpen(s: CareShift) {
-  return s.status !== "COMPLETED";
+  return s.status === "SCHEDULED";
+}
+
+export const isCancelled = (s: CareShift) => s.status === "CANCELLED";
+
+const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** "Every day at 08:00", "Mon and Thu at 18:00 until 31 Jan". */
+export function repeatLine(s: CareShift) {
+  const r = s.series;
+  if (!r) return null;
+  let days = "Every day";
+  if (r.frequency === "WEEKLY") {
+    const names = [...r.weekdays].sort().map((d) => DAY_NAMES[d]);
+    days = names.length === 7 ? "Every day" : names.length === 1 ? `Every ${names[0]}` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  }
+  const until = r.endDate
+    ? ` until ${new Date(`${r.endDate}T12:00:00`).toLocaleDateString([], { day: "numeric", month: "short" })}`
+    : "";
+  return `${days} at ${r.timeOfDay}${until}`;
+}
+
+/**
+ * Medicine reminders keep three states apart, as the reminder never proves the medicine was taken:
+ * reminder pending → reminder sent → seen → reported (given / not given).
+ */
+export function reminderState(s: CareShift): { label: string; tone: "quiet" | "info" | "done" | "attention" } | null {
+  if (s.category !== "MEDICATION") return null;
+  if (s.status === "COMPLETED") {
+    return s.result === "NOT_DONE" ? { label: "Reported not given", tone: "attention" } : { label: "Reported given", tone: "done" };
+  }
+  if (s.status === "CANCELLED") return null;
+  if (s.acknowledgedAt) return { label: "Reminder seen, not reported yet", tone: "info" };
+  if (s.remindedAt) return { label: "Reminder sent", tone: "info" };
+  return { label: "Reminder pending", tone: "quiet" };
 }
 
 export function isOverdue(s: CareShift, now = new Date()) {
@@ -38,7 +72,12 @@ export function ago(iso?: string | null, now = new Date()) {
 
 /** Plain-language status. Keeps "asked" and "accepted" clearly apart. */
 export function statusLine(s: CareShift, meId?: string) {
+  if (isCancelled(s)) return `Cancelled${s.cancelReason ? `: ${s.cancelReason}` : ""}`;
   if (!isOpen(s)) {
+    if (s.result === "NOT_DONE") {
+      const who = s.completedBy ? (s.completedBy.id === meId ? "you" : firstName(s.completedBy.name)) : "someone";
+      return `Not done, reported by ${who}`;
+    }
     const who = s.completedBy ? (s.completedBy.id === meId ? "you" : firstName(s.completedBy.name)) : "someone";
     return `Done by ${who}`;
   }

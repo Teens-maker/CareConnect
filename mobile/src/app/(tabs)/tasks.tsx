@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { router } from "expo-router";
 import type { CareShift } from "../../lib/api";
-import { runTaskAction } from "../../lib/actions";
+import { runTaskAction, checkTask } from "../../lib/actions";
 import { useCircle } from "../../lib/useCircle";
 import { canComplete, isMine, isOpen, isOverdue, askedMe } from "../../lib/tasks";
 import { SPACE, TYPE } from "../../lib/theme";
@@ -29,7 +29,7 @@ export default function TasksScreen() {
   }
 
   const meId = user?.id;
-  const onCheck = (s: CareShift) => runTaskAction(data.circle.id, s, isOpen(s) ? "complete" : "reopen", { toast, reload });
+  const onCheck = (s: CareShift) => checkTask(data.circle.id, s, { toast, reload });
   const all = [...data.circle.shifts].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
   const open = all.filter(isOpen);
   const done = all.filter((s) => !isOpen(s)).reverse();

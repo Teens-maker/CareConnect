@@ -1,13 +1,29 @@
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
-import { api, ApiError, getActiveCircleId, getSession, ShiftCategory, TodayResponse } from "../lib/api";
+import { api, ApiError, getActiveCircleId, getSession, Repeat, ShiftCategory, TodayResponse } from "../lib/api";
 import { notify } from "../lib/actions";
 import { CATEGORY_META, COLORS, FONTS, isSameDay, RADIUS, SPACE, TOUCH, TYPE } from "../lib/theme";
 import { Banner, Button, Chip } from "../components/ui";
 
 const CATEGORIES: ShiftCategory[] = ["MEDICATION", "SHIFT", "APPOINTMENT", "ERRAND"];
 const TIME_PRESETS = ["08:00", "12:00", "14:00", "18:00", "20:00"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const UNTIL = [
+  { key: "none", label: "No end date", days: 0 },
+  { key: "2w", label: "2 weeks", days: 14 },
+  { key: "1m", label: "1 month", days: 30 },
+  { key: "3m", label: "3 months", days: 91 },
+] as const;
+const ANSWER_BY = [
+  { key: "none", label: "No deadline" },
+  { key: "2h", label: "In 2 hours" },
+  { key: "day", label: "Within a day" },
+  { key: "before", label: "Day before" },
+] as const;
+
+const ymd = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 function parseDateParam(value?: string | string[]): Date | null {
   const v = Array.isArray(value) ? value[0] : value;
@@ -59,6 +75,11 @@ export default function AddTaskScreen() {
   const [assigneeId, setAssigneeId] = useState<string | null | undefined>();
   const [location, setLocation] = useState("");
   const [notes, setNotes] = useState("");
+  const [source, setSource] = useState("");
+  const [repeat, setRepeat] = useState<"none" | "DAILY" | "WEEKLY">("none");
+  const [weekdays, setWeekdays] = useState<number[]>([]);
+  const [until, setUntil] = useState<(typeof UNTIL)[number]["key"]>("none");
+  const [answerBy, setAnswerBy] = useState<(typeof ANSWER_BY)[number]["key"]>("none");
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -85,6 +106,27 @@ export default function AddTaskScreen() {
   const scheduled = time ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), time.h, time.m) : null;
   const inPast = !!scheduled && scheduled.getTime() < Date.now() - 60_000;
   const helpers = circle?.circle.members.filter((m) => m.role !== "VIEWER") ?? [];
+  const askingSomeone = !!assigneeId && assigneeId !== meId;
+  const chosenDays = weekdays.length ? weekdays : [day.getDay()];
+
+  function repeatPayload(): Repeat | null {
+    if (repeat === "none") return null;
+    const u = UNTIL.find((x) => x.key === until)!;
+    const end = u.days ? new Date(day.getFullYear(), day.getMonth(), day.getDate() + u.days) : null;
+    return { frequency: repeat, weekdays: repeat === "WEEKLY" ? chosenDays : undefined, until: end ? ymd(end) : null };
+  }
+
+  function respondByIso(): string | null {
+    if (!askingSomeone || repeat !== "none" || !scheduled) return null;
+    const now = Date.now();
+    if (answerBy === "2h") return new Date(now + 2 * 3600_000).toISOString();
+    if (answerBy === "day") return new Date(now + 24 * 3600_000).toISOString();
+    if (answerBy === "before") {
+      const t = scheduled.getTime() - 24 * 3600_000;
+      return t > now + 15 * 60_000 ? new Date(t).toISOString() : null;
+    }
+    return null;
+  }
 
   async function save() {
     if (!circle) return;
@@ -100,6 +142,9 @@ export default function AddTaskScreen() {
         assigneeId: assigneeId ?? null,
         notes: notes.trim() || undefined,
         location: location.trim() || undefined,
+        source: category === "MEDICATION" ? source.trim() || undefined : undefined,
+        repeat: repeatPayload(),
+        respondBy: respondByIso(),
       });
       router.back();
     } catch (err) {
@@ -160,6 +205,39 @@ export default function AddTaskScreen() {
       </View>
       {inPast && <Text style={styles.warn}>This time has already passed today. It will show as overdue.</Text>}
 
+      <Text style={styles.label}>Repeat</Text>
+      <View style={styles.wrap} accessibilityRole="radiogroup">
+        <Chip label="Once" selected={repeat === "none"} onPress={() => setRepeat("none")} />
+        <Chip label="Every day" icon="repeat" selected={repeat === "DAILY"} onPress={() => setRepeat("DAILY")} />
+        <Chip label="On certain days" icon="calendar-outline" selected={repeat === "WEEKLY"} onPress={() => setRepeat("WEEKLY")} />
+      </View>
+      {repeat === "WEEKLY" && (
+        <View style={styles.wrap}>
+          {WEEKDAYS.map((w, i) => (
+            <Chip
+              key={w}
+              label={w}
+              selected={chosenDays.includes(i)}
+              onPress={() => setWeekdays((cur) => {
+                const base = cur.length ? cur : [day.getDay()];
+                return base.includes(i) ? base.filter((d) => d !== i) : [...base, i];
+              })}
+            />
+          ))}
+        </View>
+      )}
+      {repeat !== "none" && (
+        <>
+          <Text style={styles.label}>For how long?</Text>
+          <View style={styles.wrap}>
+            {UNTIL.map((u) => (
+              <Chip key={u.key} label={u.label} selected={until === u.key} onPress={() => setUntil(u.key)} />
+            ))}
+          </View>
+          <Text style={TYPE.meta}>Each repeat shows up as its own task. You can change one, or this and later ones, at any time.</Text>
+        </>
+      )}
+
       <Text style={styles.label}>Who will do it?</Text>
       <View style={styles.wrap} accessibilityRole="radiogroup">
         <Chip label="Nobody yet" selected={assigneeId === null} onPress={() => setAssigneeId(null)} />
@@ -177,8 +255,21 @@ export default function AddTaskScreen() {
           ? "It will show as “Nobody has this yet” so someone can take it."
           : assigneeId === meId
             ? "It goes straight onto your list."
-            : "They'll be asked and need to accept before it counts as theirs."}
+            : repeat !== "none"
+              ? "They'll be asked once, and can accept every repeat or just one."
+              : "They'll be asked and need to accept before it counts as theirs."}
       </Text>
+      {askingSomeone && repeat === "none" && (
+        <>
+          <Text style={styles.label}>Needs an answer</Text>
+          <View style={styles.wrap}>
+            {ANSWER_BY.map((a) => (
+              <Chip key={a.key} label={a.label} selected={answerBy === a.key} onPress={() => setAnswerBy(a.key)} />
+            ))}
+          </View>
+          {answerBy !== "none" && <Text style={TYPE.meta}>If they haven't answered by then, it goes back to “Nobody yet” and you're told.</Text>}
+        </>
+      )}
 
       <Text style={styles.label}>Where (optional)</Text>
       {!!circle?.circle.homeAddress && (
@@ -199,6 +290,22 @@ export default function AddTaskScreen() {
         onChangeText={setLocation}
         maxLength={200}
       />
+
+      {category === "MEDICATION" && (
+        <>
+          <Text style={styles.label}>Where is this instruction from? (optional)</Text>
+          <TextInput
+            accessibilityLabel="Where the instruction comes from"
+            style={styles.input}
+            placeholder="e.g. Clinic card, 2 Dec"
+            placeholderTextColor={COLORS.textMuted}
+            value={source}
+            onChangeText={setSource}
+            maxLength={200}
+          />
+          <Text style={TYPE.meta}>CareConnect only reminds. It never gives dosing advice; ask the clinic or pharmacist.</Text>
+        </>
+      )}
 
       <Text style={styles.label}>Instructions (optional)</Text>
       <TextInput

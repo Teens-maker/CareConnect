@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import type { CareShift } from "../lib/api";
-import { isOpen, isOverdue, statusLine } from "../lib/tasks";
+import { isCancelled, isOpen, isOverdue, reminderState, statusLine } from "../lib/tasks";
 import { CATEGORY_META, COLORS, FONTS, formatDay, formatTime, RADIUS, SPACE, TOUCH, TYPE } from "../lib/theme";
 import { Avatar } from "./ui";
 
@@ -21,7 +21,10 @@ export function openTask(shift: CareShift) {
 
 /** One task in a list. Tap to open it; tick (when allowed) to mark it done. */
 export function TaskRow({ shift, meId, checkable, onCheck, showDay, last }: Props) {
-  const done = !isOpen(shift);
+  const cancelled = isCancelled(shift);
+  const done = shift.status === "COMPLETED";
+  const closed = !isOpen(shift);
+  const reminder = isOpen(shift) ? reminderState(shift) : null;
   const overdue = isOverdue(shift);
   const unresolved = isOpen(shift) && shift.ownership !== "ACCEPTED";
   const cat = CATEGORY_META[shift.category] ?? CATEGORY_META.SHIFT;
@@ -29,7 +32,7 @@ export function TaskRow({ shift, meId, checkable, onCheck, showDay, last }: Prop
 
   return (
     <View style={[styles.row, !last && styles.divider]}>
-      {checkable ? (
+      {checkable && !cancelled ? (
         <Pressable
           accessibilityRole="checkbox"
           accessibilityState={{ checked: done }}
@@ -44,7 +47,11 @@ export function TaskRow({ shift, meId, checkable, onCheck, showDay, last }: Prop
         </Pressable>
       ) : (
         <View style={styles.checkHit} accessible={false}>
-          <Ionicons name={done ? "checkmark-circle" : cat.icon} size={24} color={done ? COLORS.done : COLORS.primary} />
+          <Ionicons
+            name={cancelled ? "close-circle-outline" : done ? "checkmark-circle" : cat.icon}
+            size={24}
+            color={cancelled ? COLORS.textMuted : done ? COLORS.done : COLORS.primary}
+          />
         </View>
       )}
 
@@ -54,9 +61,10 @@ export function TaskRow({ shift, meId, checkable, onCheck, showDay, last }: Prop
         onPress={() => openTask(shift)}
         style={({ pressed }) => [styles.body, pressed && { opacity: 0.6 }]}
       >
-        <Text style={[TYPE.bodyStrong, done && styles.doneTitle]}>{shift.title}</Text>
+        <Text style={[TYPE.bodyStrong, closed && styles.doneTitle]}>{shift.title}</Text>
         <Text style={TYPE.meta}>
           {when} · {cat.label}
+          {shift.seriesId ? " · repeats" : ""}
         </Text>
         <Text
           style={[
@@ -67,6 +75,7 @@ export function TaskRow({ shift, meId, checkable, onCheck, showDay, last }: Prop
         >
           {overdue ? "Overdue · " : ""}
           {statusLine(shift, meId)}
+          {reminder && reminder.tone !== "quiet" ? ` · ${reminder.label}` : ""}
         </Text>
       </Pressable>
 

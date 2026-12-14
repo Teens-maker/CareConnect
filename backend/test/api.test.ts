@@ -40,7 +40,7 @@ before(async () => {
   const url = process.env.DATABASE_URL ?? "";
   assert.ok(/test/i.test(url), "Refusing to run: DATABASE_URL must point at a test database (its name must contain 'test')");
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "PushToken","PasswordReset","TaskEvent","HandoffNote","EmergencyContact","CircleInvite","CareShift","CircleMember","CareCircle","User" CASCADE'
+    'TRUNCATE "TaskSeries","PushToken","PasswordReset","TaskEvent","HandoffNote","EmergencyContact","CircleInvite","CareShift","CircleMember","CareCircle","User" CASCADE'
   );
   const { createApp } = await import("../src/app");
   server = createApp().listen(0);
@@ -251,3 +251,165 @@ describe("CareConnect API", () => {
     assert.doesNotMatch(join, /<script>/);
   });
 });
+
+describe("Repeating tasks, reminders and the task lifecycle", () => {
+  let C: { token: string; id: string };
+  let H: { token: string; id: string };
+  let circleId = "";
+  const shifts = (path = "") => `/api/circles/${circleId}/shifts${path}`;
+  const act = (id: string, body: object, token = H.token) => call("POST", shifts(`/${id}/actions`), body, token);
+  const inMinutes = (m: number) => new Date(Date.now() + m * 60_000);
+
+  before(async () => {
+    C = await register("Nandi Coordinator", "nandi@test.co.za");
+    H = await register("Hlubi Helper", "hlubi@test.co.za");
+    const created = await call("POST", "/api/circles", { name: "Gogo's circle", careRecipientName: "Gogo Zodwa" }, C.token);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    circleId = created.body.id;
+    const joined = await call("POST", "/api/circles/join", { inviteCode: created.body.inviteCode }, H.token);
+    assert.equal(joined.status, 201, JSON.stringify(joined.body));
+  });
+
+  it("converts local times in the circle's time zone, daylight saving included", async () => {
+    const { zonedToUtc, localDate, localTime } = await import("../src/lib/time");
+    assert.equal(zonedToUtc("2026-12-14", "08:00", "Africa/Johannesburg").toISOString(), "2026-12-14T06:00:00.000Z");
+    assert.equal(zonedToUtc("2026-07-01", "08:00", "Europe/London").toISOString(), "2026-07-01T07:00:00.000Z");
+    assert.equal(zonedToUtc("2026-01-15", "08:00", "Europe/London").toISOString(), "2026-01-15T08:00:00.000Z");
+    const t = new Date("2026-12-14T22:30:00Z");
+    assert.equal(localDate(t, "Africa/Johannesburg"), "2026-12-15");
+    assert.equal(localTime(t, "Africa/Johannesburg"), "00:30");
+  });
+
+  it("creates a daily repeat a few weeks ahead, asked of a helper, who accepts every repeat at once", async () => {
+    const r = await call(
+      "POST",
+      shifts(),
+      { title: "Morning tablets", category: "MEDICATION", scheduledAt: inMinutes(60).toISOString(), assigneeId: H.id, repeat: { frequency: "DAILY" }, source: "Clinic card, 2 Dec" },
+      C.token
+    );
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.ownership, "ASKED");
+    assert.equal(r.body.source, "Clinic card, 2 Dec");
+    const seriesId = r.body.seriesId as string;
+    const count = await prisma.careShift.count({ where: { seriesId } });
+    assert.ok(count >= 21 && count <= 23, `expected about three weeks of occurrences, got ${count}`);
+
+    const accepted = await act(r.body.id, { action: "accept", scope: "series" });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+    assert.equal(await prisma.careShift.count({ where: { seriesId, ownership: "ASKED" } }), 0);
+    assert.equal((await prisma.taskSeries.findUniqueOrThrow({ where: { id: seriesId } })).ownership, "ACCEPTED");
+  });
+
+  it("only creates weekly repeats on the chosen days, and rejects a weekly repeat with no days", async () => {
+    const bad = await call("POST", shifts(), { title: "Visit", scheduledAt: inMinutes(60).toISOString(), repeat: { frequency: "WEEKLY", weekdays: [] } }, C.token);
+    assert.equal(bad.status, 400);
+    const r = await call("POST", shifts(), { title: "Visit", scheduledAt: inMinutes(60).toISOString(), repeat: { frequency: "WEEKLY", weekdays: [1, 4] } }, C.token);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const { weekday } = await import("../src/lib/time");
+    const all = await prisma.careShift.findMany({ where: { seriesId: r.body.seriesId } });
+    assert.ok(all.length >= 5);
+    assert.ok(all.every((o) => [1, 4].includes(weekday(o.seriesKey!))), "every occurrence falls on Monday or Thursday");
+  });
+
+  it("edits one occurrence or this-and-later, keeps cancelled occurrences cancelled, and stops repeating", async () => {
+    const { localTime } = await import("../src/lib/time");
+    const r = await call("POST", shifts(), { title: "Evening check", scheduledAt: inMinutes(120).toISOString(), repeat: { frequency: "DAILY" } }, C.token);
+    const seriesId = r.body.seriesId as string;
+    const list = () => prisma.careShift.findMany({ where: { seriesId }, orderBy: { scheduledAt: "asc" } });
+    let all = await list();
+    const firstTime = localTime(all[0].scheduledAt, "Africa/Johannesburg");
+
+    // Just this one: the others keep their time.
+    const one = all[1];
+    const at = new Date(one.scheduledAt.getTime() + 30 * 60_000);
+    assert.equal((await call("PATCH", shifts(`/${one.id}`), { scheduledAt: at.toISOString() }, C.token)).status, 200);
+    all = await list();
+    assert.equal(localTime(all[2].scheduledAt, "Africa/Johannesburg"), firstTime);
+
+    // This and later: a new title and time from the 4th onwards, earlier ones untouched.
+    const fourth = all[3];
+    const newAt = new Date(fourth.scheduledAt);
+    newAt.setUTCHours(7, 30, 0, 0); // 09:30 in Johannesburg
+    const edit = await call("PATCH", shifts(`/${fourth.id}`), { title: "Evening check-in", scheduledAt: newAt.toISOString(), scope: "future" }, C.token);
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    assert.equal(edit.body.id, fourth.id, "the occurrence being edited keeps its id");
+    all = await list();
+    assert.equal(all[0].title, "Evening check");
+    assert.equal(all[5].title, "Evening check-in");
+    assert.equal(localTime(all[5].scheduledAt, "Africa/Johannesburg"), "09:30");
+
+    // Removing one occurrence cancels it, and the worker never recreates it.
+    const gone = all[6];
+    const del = await call("DELETE", shifts(`/${gone.id}`), undefined, C.token);
+    assert.equal(del.body.cancelled, true);
+    const { runJobsOnce } = await import("../src/lib/jobs");
+    await prisma.taskSeries.update({ where: { id: seriesId }, data: { generatedUntil: null } });
+    await runJobsOnce();
+    const sameDay = await prisma.careShift.findMany({ where: { seriesId, seriesKey: gone.seriesKey } });
+    assert.equal(sameDay.length, 1);
+    assert.equal(sameDay[0].status, "CANCELLED");
+
+    // A helper can't stop it; the coordinator can, keeping the chosen occurrence.
+    const stopAt = all[8];
+    assert.equal((await call("POST", shifts(`/${stopAt.id}/stop-repeating`), { from: "after" }, H.token)).status, 403);
+    assert.equal((await call("POST", shifts(`/${stopAt.id}/stop-repeating`), { from: "after" }, C.token)).status, 200);
+    const later = await prisma.careShift.count({ where: { seriesId, seriesKey: { gt: stopAt.seriesKey! }, status: "SCHEDULED" } });
+    assert.equal(later, 0);
+    assert.equal((await prisma.careShift.findUniqueOrThrow({ where: { id: stopAt.id } })).status, "SCHEDULED");
+  });
+
+  it("returns an asked task to nobody when the answer-by time passes", async () => {
+    const past = await call("POST", shifts(), { title: "Lift to clinic", scheduledAt: inMinutes(600).toISOString(), assigneeId: H.id, respondBy: inMinutes(-1).toISOString() }, C.token);
+    assert.equal(past.status, 400, "an answer-by time in the past is refused");
+    const r = await call("POST", shifts(), { title: "Lift to clinic", scheduledAt: inMinutes(600).toISOString(), assigneeId: H.id, respondBy: inMinutes(1).toISOString() }, C.token);
+    assert.equal(r.status, 201);
+    const { runJobsOnce } = await import("../src/lib/jobs");
+    await runJobsOnce(inMinutes(2));
+    const t = await prisma.careShift.findUniqueOrThrow({ where: { id: r.body.id } });
+    assert.equal(t.ownership, "UNASSIGNED");
+    assert.equal(t.assigneeId, null);
+    assert.equal(await prisma.taskEvent.count({ where: { shiftId: t.id, type: "EXPIRED" } }), 1);
+  });
+
+  it("sends the due reminder once, flags overdue once, and keeps 'seen' separate from 'done'", async () => {
+    const r = await call("POST", shifts(), { title: "Lunch tablets", category: "MEDICATION", scheduledAt: inMinutes(-1).toISOString(), assigneeId: H.id }, C.token);
+    await act(r.body.id, { action: "accept" });
+    const { runJobsOnce } = await import("../src/lib/jobs");
+    await runJobsOnce();
+    await runJobsOnce();
+    const count = (type: string) => prisma.taskEvent.count({ where: { shiftId: r.body.id, type } });
+    assert.equal(await count("REMINDER_SENT"), 1, "exactly one reminder");
+    await runJobsOnce(inMinutes(62));
+    await runJobsOnce(inMinutes(63));
+    assert.equal(await count("OVERDUE_ALERT"), 1, "exactly one overdue alert");
+
+    assert.equal((await act(r.body.id, { action: "acknowledge" }, C.token)).status, 409, "only the person reminded can mark it seen");
+    const seen = await act(r.body.id, { action: "acknowledge" });
+    assert.equal(seen.status, 200);
+    assert.ok(seen.body.acknowledgedAt);
+    assert.equal(seen.body.status, "SCHEDULED", "seen is not done");
+    assert.equal((await act(r.body.id, { action: "acknowledge" })).status, 409);
+  });
+
+  it("records outcomes, appends corrections, and cancels with a reason", async () => {
+    const r = await call("POST", shifts(), { title: "Night tablets", category: "MEDICATION", scheduledAt: inMinutes(30).toISOString(), assigneeId: H.id }, C.token);
+    await act(r.body.id, { action: "accept" });
+    assert.equal((await act(r.body.id, { action: "complete", result: "NOT_DONE" })).status, 400, "not done needs a reason");
+    const done = await act(r.body.id, { action: "complete", result: "NOT_DONE", outcome: "Gogo was asleep; will ask the clinic" });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.equal(done.body.result, "NOT_DONE");
+    const fix = await act(r.body.id, { action: "amend", note: "Given at 21:40 after she woke" });
+    assert.equal(fix.status, 200);
+    assert.equal(fix.body.outcome, "Gogo was asleep; will ask the clinic", "the original record stays");
+    assert.equal(await prisma.taskEvent.count({ where: { shiftId: r.body.id, type: "AMENDED" } }), 1);
+
+    const t = await call("POST", shifts(), { title: "Buy bread", scheduledAt: inMinutes(90).toISOString(), assigneeId: null }, C.token);
+    assert.equal((await act(t.body.id, { action: "cancel", reason: "Not needed" })).status, 403, "a helper who didn't add it can't cancel");
+    assert.equal((await act(t.body.id, { action: "cancel" }, C.token)).status, 400, "a reason is required");
+    const cancelled = await act(t.body.id, { action: "cancel", reason: "Thandi already bought some" }, C.token);
+    assert.equal(cancelled.body.status, "CANCELLED");
+    assert.equal((await act(t.body.id, { action: "claim" })).status, 409, "a cancelled task can't be taken");
+    assert.equal((await act(t.body.id, { action: "reopen" }, C.token)).body.status, "SCHEDULED");
+  });
+});
+

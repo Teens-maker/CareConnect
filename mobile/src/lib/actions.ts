@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { Alert, Linking, Platform, Share } from "react-native";
 import { api, ApiError, CareShift, clearSession, TaskAction } from "./api";
 import { disablePush } from "./notifications";
@@ -31,7 +32,10 @@ const DONE_MESSAGES: Partial<Record<TaskAction, string>> = {
   claim: "It's yours now.",
   release: "Handed back. It's open for someone else.",
   complete: "Marked done. The circle can see it.",
-  reopen: "Marked as not done.",
+  reopen: "Reopened.",
+  acknowledge: "Marked as seen. Record what happened once it's done.",
+  cancel: "Cancelled. The circle can see why.",
+  amend: "Correction added. The original stays in the history.",
 };
 
 /**
@@ -42,7 +46,7 @@ export async function runTaskAction(
   circleId: string,
   shift: CareShift,
   action: TaskAction,
-  opts: { toast: Toast; reload: () => void; extra?: { assigneeId?: string; reason?: string; via?: string }; message?: string }
+  opts: { toast: Toast; reload: () => void; extra?: Parameters<typeof api.taskAction>[3]; message?: string }
 ) {
   try {
     const updated = await api.taskAction(circleId, shift, action, opts.extra);
@@ -64,6 +68,18 @@ export async function runTaskAction(
   } finally {
     opts.reload();
   }
+}
+
+/**
+ * The tick box in task lists. Medicine opens the task so the person records
+ * "given" or "not given" deliberately; everything else ticks done or undoes.
+ */
+export function checkTask(circleId: string, shift: CareShift, opts: { toast: Toast; reload: () => void }) {
+  if (shift.status === "CANCELLED" || (shift.status === "SCHEDULED" && shift.category === "MEDICATION")) {
+    router.push({ pathname: "/task/[id]", params: { id: shift.id } });
+    return;
+  }
+  return runTaskAction(circleId, shift, shift.status === "SCHEDULED" ? "complete" : "reopen", opts);
 }
 
 export async function deleteTask(circleId: string, shift: CareShift, after: () => void) {
