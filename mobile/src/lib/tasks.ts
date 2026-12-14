@@ -88,3 +88,23 @@ export function statusLine(s: CareShift, meId?: string) {
   }
   return s.assignee.id === meId ? "You accepted" : `${name} accepted`;
 }
+
+/**
+ * In lists, a repeating task shows only its next open occurrence (plus any overdue
+ * ones), so a daily task doesn't fill the screen with three weeks of copies.
+ */
+export function collapseRepeats(list: CareShift[], now = new Date()) {
+  const seen = new Set<string>();
+  return list.filter((s) => {
+    if (!s.seriesId || !isOpen(s) || isOverdue(s, now)) return true;
+    if (seen.has(s.seriesId)) return false;
+    seen.add(s.seriesId);
+    return true;
+  });
+}
+
+/** An appointment that needs a lift nobody has accepted yet. */
+export function liftMissing(s: CareShift) {
+  if (s.category !== "APPOINTMENT" || !isOpen(s) || !s.needsTransport) return false;
+  return !(s.transports ?? []).some((t) => t.status !== "CANCELLED" && t.ownership === "ACCEPTED");
+}

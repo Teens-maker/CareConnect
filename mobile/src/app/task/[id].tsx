@@ -8,6 +8,7 @@ import { confirm, deleteTask, errorText, notify, openMaps, openWhatsApp, runTask
 import {
   ago,
   askedMe,
+  liftMissing,
   canComplete,
   firstName,
   isCancelled,
@@ -24,7 +25,7 @@ import { useToast } from "../../components/Toast";
 import { Avatar, Banner, Button, Chip, IconButton, Pill } from "../../components/ui";
 
 const EVENT_TEXT: Record<TaskEvent["type"], (e: TaskEvent) => string> = {
-  CREATED: (e) => (e.message === "repeating" ? "set up this repeating task" : "created this task"),
+  CREATED: (e) => (e.message === "repeating" ? "set up this repeating task" : e.message === "lift" ? "added this lift" : "created this task"),
   ASKED: (e) => `asked ${e.message ?? "someone"}`,
   ACCEPTED: (e) => (e.message === "every repeat" ? "accepted every repeat" : "accepted"),
   DECLINED: (e) => `can't do it${e.message ? `: “${e.message}”` : ""}`,
@@ -46,7 +47,9 @@ const EVENT_TEXT: Record<TaskEvent["type"], (e: TaskEvent) => string> = {
   OVERDUE_ALERT: () => "had it flagged as overdue to the coordinators",
 };
 
-type Panel = null | "decline" | "pick" | "complete" | "cancel" | "amend" | "edit" | "accept";
+type Panel = null | "decline" | "pick" | "complete" | "cancel" | "amend" | "edit" | "accept" | "lift";
+const LEAVE = [30, 45, 60, 90];
+const leaveLabel = (m: number) => (m < 60 ? `${m} min before` : m === 60 ? "1 hour before" : "1½ hours before");
 
 const DEADLINES = [
   { key: "none", label: "No deadline" },
@@ -85,6 +88,8 @@ export default function TaskScreen() {
   const [edit, setEdit] = useState({ title: "", time: "", notes: "", source: "" });
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [leave, setLeave] = useState(45);
+  const [driver, setDriver] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -229,6 +234,20 @@ export default function TaskScreen() {
       setPanel(null);
     } catch (err) {
       notify("Couldn't save the change", errorText(err));
+    } finally {
+      setBusy(false);
+      load();
+    }
+  }
+
+  async function addLift() {
+    setBusy(true);
+    try {
+      await api.addLift(circleId!, shift!.id, { minutesBefore: leave, assigneeId: driver });
+      toast(driver ? (driver === meId ? "You're driving." : "Lift added. They've been asked.") : "Lift added. Someone can take it.");
+      setPanel(null);
+    } catch (err) {
+      notify("Couldn't add the lift", errorText(err));
     } finally {
       setBusy(false);
       load();
@@ -624,6 +643,31 @@ export default function TaskScreen() {
               </View>
             </View>
           )}
+          {!!shift.provider && (
+            <View style={[styles.detail, styles.divider]}>
+              <Ionicons name="business-outline" size={22} color={COLORS.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={TYPE.meta}>Clinic or doctor</Text>
+                <Text style={TYPE.bodyStrong}>{shift.provider}</Text>
+              </View>
+            </View>
+          )}
+          {!!shift.transportFor && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push({ pathname: "/task/[id]", params: { id: shift.transportFor!.id } })}
+              style={({ pressed }) => [styles.detail, styles.divider, pressed && { opacity: 0.7 }]}
+            >
+              <Ionicons name="calendar-outline" size={22} color={COLORS.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={TYPE.meta}>Lift for</Text>
+                <Text style={TYPE.bodyStrong}>
+                  {shift.transportFor.title}, {formatDay(new Date(shift.transportFor.scheduledAt))} {formatTime(shift.transportFor.scheduledAt)}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.primary} />
+            </Pressable>
+          )}
           {!!shift.source && (
             <View style={[styles.detail, styles.divider]}>
               <Ionicons name="reader-outline" size={22} color={COLORS.primary} />
@@ -638,6 +682,64 @@ export default function TaskScreen() {
             <Text style={[TYPE.body, { flex: 1 }]}>{shift.notes || "No instructions added."}</Text>
           </View>
         </View>
+
+        {shift.category === "APPOINTMENT" && (
+          <>
+            <Text style={[TYPE.section, { marginTop: SPACE.md }]}>Lift</Text>
+            {liftMissing(shift) && (
+              <Banner tone="attention" icon="car-outline" text="No lift arranged yet. Nobody has accepted driving to this appointment." />
+            )}
+            {(shift.transports ?? []).map((t) => (
+              <Pressable
+                key={t.id}
+                accessibilityRole="button"
+                onPress={() => router.push({ pathname: "/task/[id]", params: { id: t.id } })}
+                style={({ pressed }) => [styles.liftRow, pressed && { opacity: 0.7 }]}
+              >
+                <Ionicons name="car-outline" size={22} color={COLORS.primary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={TYPE.bodyStrong}>Leave at {formatTime(t.scheduledAt)}</Text>
+                  <Text style={[TYPE.meta, t.ownership !== "ACCEPTED" && { color: COLORS.attentionText }]}>
+                    {t.status === "COMPLETED"
+                      ? `Done by ${who(t.assignee)}`
+                      : t.ownership === "UNASSIGNED" || !t.assignee
+                        ? "Nobody has said they'll drive"
+                        : t.ownership === "ASKED"
+                          ? `Asked ${who(t.assignee)}, not accepted yet`
+                          : `${t.assignee.id === meId ? "You are" : `${firstName(t.assignee.name)} is`} driving`}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={COLORS.primary} />
+              </Pressable>
+            ))}
+            {open && canEdit && !(shift.transports ?? []).length && panel !== "lift" && (
+              <Button label="Add a lift" icon="car-outline" variant="secondary" onPress={() => { setDriver(null); setLeave(45); setPanel("lift"); }} />
+            )}
+            {panel === "lift" && (
+              <View style={[styles.card, styles.picked]}>
+                <Text style={TYPE.bodyStrong}>When should they leave?</Text>
+                <View style={styles.rowWrap}>
+                  {LEAVE.map((m) => (
+                    <Chip key={m} label={leaveLabel(m)} selected={leave === m} onPress={() => setLeave(m)} />
+                  ))}
+                </View>
+                <Text style={TYPE.bodyStrong}>Who drives?</Text>
+                <View style={styles.rowWrap}>
+                  <Chip label="Nobody yet" selected={driver === null} onPress={() => setDriver(null)} />
+                  {members
+                    .filter((m) => m.role !== "VIEWER")
+                    .map((m) => (
+                      <Chip key={m.user.id} label={m.user.id === meId ? "Me" : firstName(m.user.name)} selected={driver === m.user.id} onPress={() => setDriver(m.user.id)} />
+                    ))}
+                </View>
+                <View style={styles.rowWrap}>
+                  <Button label="Add lift" onPress={addLift} loading={busy} />
+                  <Button label="Back" variant="quiet" onPress={() => setPanel(null)} />
+                </View>
+              </View>
+            )}
+          </>
+        )}
 
         {canManage && open && (
           <View style={styles.rowWrap}>
@@ -715,6 +817,16 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: SPACE.md },
   rowWrap: { flexDirection: "row", flexWrap: "wrap", gap: SPACE.sm, alignItems: "center" },
   repeatRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  liftRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: SPACE.md,
+    padding: SPACE.lg,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
   nobody: {
     width: 44,
     height: 44,

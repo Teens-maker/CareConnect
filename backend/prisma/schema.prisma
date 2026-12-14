@@ -48,6 +48,7 @@ model CareCircle {
   invites              CircleInvite[]
   taskEvents           TaskEvent[]
   series               TaskSeries[]
+  shoppingItems        ShoppingItem[]
 }
 
 model CircleMember {
@@ -65,7 +66,7 @@ model CircleMember {
 model CareShift {
   id            String      @id @default(cuid())
   title         String
-  category      String      @default("SHIFT") // SHIFT | MEDICATION | APPOINTMENT | ERRAND
+  category      String      @default("SHIFT") // SHIFT | MEDICATION | APPOINTMENT | ERRAND | TRANSPORT
   scheduledAt   DateTime
   status        String      @default("SCHEDULED") // SCHEDULED | COMPLETED | CANCELLED
   // Who has it: UNASSIGNED (nobody), ASKED (assignee asked, not yet accepted), ACCEPTED (assignee said yes)
@@ -89,6 +90,13 @@ model CareShift {
   acknowledgedAt DateTime?
   // Where an instruction comes from, e.g. "Clinic card, 2 Dec"
   source        String?
+  // Appointments: the clinic or doctor, and whether someone needs to drive
+  provider       String?
+  needsTransport Boolean    @default(false)
+  // A lift task points at the appointment it is for
+  transportForId String?
+  transportFor   CareShift? @relation("Transport", fields: [transportForId], references: [id], onDelete: Cascade)
+  transports     CareShift[] @relation("Transport")
   createdAt     DateTime    @default(now())
   circleId      String
   assigneeId    String?
@@ -211,4 +219,25 @@ model PushToken {
   updatedAt DateTime @updatedAt
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// The circle's shared shopping list. Each addition is its own row, so two people
+/// adding at once never overwrite each other; changes to an item check its revision.
+model ShoppingItem {
+  id          String     @id @default(cuid())
+  name        String
+  quantity    String?
+  // e.g. "Max R60", "The brand Gogo likes"
+  note        String?
+  revision    Int        @default(0)
+  createdAt   DateTime   @default(now())
+  addedById   String
+  // Who said they'll buy it
+  purchaserId String?
+  boughtAt    DateTime?
+  boughtById  String?
+  circleId    String
+  circle      CareCircle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+
+  @@index([circleId, boughtAt])
 }

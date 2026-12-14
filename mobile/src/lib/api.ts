@@ -15,7 +15,7 @@ const TOKEN_KEY = "careconnect_jwt_token";
 const USER_KEY = "careconnect_user";
 const CIRCLE_KEY = "careconnect_active_circle_id";
 
-export type ShiftCategory = "MEDICATION" | "SHIFT" | "APPOINTMENT" | "ERRAND";
+export type ShiftCategory = "MEDICATION" | "SHIFT" | "APPOINTMENT" | "ERRAND" | "TRANSPORT";
 export type ShiftStatus = "SCHEDULED" | "COMPLETED" | "CANCELLED";
 export type Ownership = "UNASSIGNED" | "ASKED" | "ACCEPTED";
 export type HandoffMood = "GOOD" | "FAIR" | "NEEDS_ATTENTION";
@@ -91,6 +91,10 @@ export interface CareShift {
   seriesId?: string | null;
   seriesKey?: string | null;
   series?: TaskSeriesInfo | null;
+  provider?: string | null;
+  needsTransport?: boolean;
+  transports?: { id: string; ownership: Ownership; status: ShiftStatus; scheduledAt: string; assignee?: { id: string; name: string } | null }[];
+  transportFor?: { id: string; title: string; scheduledAt: string; location?: string | null } | null;
   assignee?: { id: string; name: string; phone?: string | null } | null;
   completedBy?: { id: string; name: string } | null;
 }
@@ -168,6 +172,21 @@ export interface TodayResponse {
     contacts: EmergencyContact[];
     invites: CircleInvite[];
   };
+  /** Items on the shopping list nobody has bought yet. */
+  shoppingOpen?: number;
+}
+
+export interface ShoppingItem {
+  id: string;
+  name: string;
+  quantity?: string | null;
+  note?: string | null;
+  revision: number;
+  createdAt: string;
+  boughtAt?: string | null;
+  addedBy: { id: string; name: string } | null;
+  purchaser: { id: string; name: string } | null;
+  boughtBy: { id: string; name: string } | null;
 }
 
 /** An error from the API, with the HTTP status (0 when the server couldn't be reached). */
@@ -321,6 +340,8 @@ export const api = {
       notes?: string;
       location?: string;
       source?: string;
+      provider?: string;
+      transport?: { minutesBefore: number; assigneeId: string | null } | null;
       repeat?: Repeat | null;
       respondBy?: string | null;
     }
@@ -328,9 +349,24 @@ export const api = {
   editShift: (
     circleId: string,
     shift: CareShift,
-    changes: { title?: string; notes?: string | null; location?: string | null; source?: string | null; scheduledAt?: string },
+    changes: {
+      title?: string;
+      notes?: string | null;
+      location?: string | null;
+      source?: string | null;
+      provider?: string | null;
+      scheduledAt?: string;
+    },
     scope: "this" | "future" = "this"
   ) => patch<CareShift>(`/api/circles/${circleId}/shifts/${shift.id}`, { ...changes, scope, expectedRevision: shift.revision }),
+  addLift: (circleId: string, shiftId: string, lift: { minutesBefore: number; assigneeId: string | null }) =>
+    post<CareShift>(`/api/circles/${circleId}/shifts/${shiftId}/transport`, lift),
+  getShopping: (circleId: string) => request<ShoppingItem[]>(`/api/circles/${circleId}/shopping`),
+  addShoppingItem: (circleId: string, item: { name: string; quantity?: string; note?: string }) =>
+    post<ShoppingItem>(`/api/circles/${circleId}/shopping`, item),
+  shoppingAction: (circleId: string, item: ShoppingItem, action: "claim" | "unclaim" | "bought" | "unbought") =>
+    post<ShoppingItem>(`/api/circles/${circleId}/shopping/${item.id}/actions`, { action, expectedRevision: item.revision }),
+  removeShoppingItem: (circleId: string, itemId: string) => del(`/api/circles/${circleId}/shopping/${itemId}`),
   stopRepeating: (circleId: string, shiftId: string, from: "this" | "after") =>
     post<CareShift>(`/api/circles/${circleId}/shifts/${shiftId}/stop-repeating`, { from }),
   getTask: (circleId: string, shiftId: string) =>

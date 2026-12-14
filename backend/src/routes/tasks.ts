@@ -14,7 +14,7 @@ const ASKED_MESSAGE = { title: "You've been asked to help", body: "Open CareConn
 // Mounted at /api/circles/:circleId/shifts
 const router = Router({ mergeParams: true });
 
-const CATEGORIES = ["SHIFT", "MEDICATION", "APPOINTMENT", "ERRAND"];
+const CATEGORIES = ["SHIFT", "MEDICATION", "APPOINTMENT", "ERRAND", "TRANSPORT"];
 const RESULTS = ["DONE", "NOT_DONE"];
 
 export const SHIFT_INCLUDE = {
@@ -23,7 +23,56 @@ export const SHIFT_INCLUDE = {
   series: {
     select: { id: true, frequency: true, weekdays: true, timeOfDay: true, endDate: true, ownership: true, assigneeId: true },
   },
+  // An appointment's lift(s), and the appointment a lift is for
+  transports: {
+    where: { status: { not: "CANCELLED" } },
+    select: { id: true, ownership: true, status: true, scheduledAt: true, assignee: { select: { id: true, name: true } } },
+  },
+  transportFor: { select: { id: true, title: true, scheduledAt: true, location: true } },
 } as const;
+
+/** { minutesBefore: 15–240, assigneeId?: string | null } → the lift's time and who is asked. */
+function readTransport(value: unknown) {
+  if (!value) return null;
+  const t = value as { minutesBefore?: unknown; assigneeId?: unknown };
+  const minutesBefore = Number(t.minutesBefore ?? 45);
+  if (!Number.isFinite(minutesBefore) || minutesBefore < 15 || minutesBefore > 240) {
+    throw new ValidationError("A lift must leave between 15 minutes and 4 hours before the appointment");
+  }
+  return { minutesBefore, assigneeId: t.assigneeId ? String(t.assigneeId) : null };
+}
+
+/** Creates the lift task for an appointment inside a transaction. */
+async function createLift(
+  tx: Prisma.TransactionClient,
+  appointment: { id: string; title: string; scheduledAt: Date; location: string | null; circleId: string },
+  lift: { minutesBefore: number; assigneeId: string | null },
+  me: string,
+  askedName: string | null
+) {
+  const ownership = !lift.assigneeId ? "UNASSIGNED" : lift.assigneeId === me ? "ACCEPTED" : "ASKED";
+  const created = await tx.careShift.create({
+    data: {
+      title: `Lift to ${appointment.title}`,
+      category: "TRANSPORT",
+      scheduledAt: new Date(appointment.scheduledAt.getTime() - lift.minutesBefore * 60_000),
+      location: appointment.location,
+      circleId: appointment.circleId,
+      assigneeId: lift.assigneeId,
+      ownership,
+      askedAt: ownership === "ASKED" ? new Date() : null,
+      createdById: me,
+      transportForId: appointment.id,
+    },
+  });
+  await tx.taskEvent.create({ data: { type: "CREATED", message: "lift", shiftId: created.id, circleId: appointment.circleId, actorId: me } });
+  if (ownership === "ASKED") {
+    await tx.taskEvent.create({
+      data: { type: "ASKED", message: firstName(askedName), shiftId: created.id, circleId: appointment.circleId, actorId: me },
+    });
+  }
+  return created;
+}
 
 function firstName(name?: string | null) {
   return name?.trim().split(/\s+/)[0] ?? "Someone";
@@ -85,9 +134,13 @@ router.post("/", async (req: AuthRequest, res) => {
     const source = text(body.source, "Where the instruction comes from", { max: 200, required: false }) ?? null;
     const category = String(body.category || "SHIFT").toUpperCase();
     if (!CATEGORIES.includes(category)) throw new ValidationError(`category must be one of ${CATEGORIES.join(", ")}`);
+    const provider = category === "APPOINTMENT" ? text(body.provider, "Clinic or doctor", { max: 200, required: false }) ?? null : null;
     const scheduledAt = optionalDate(body.scheduledAt, "scheduledAt");
     if (!scheduledAt) throw new ValidationError("scheduledAt must be a valid date and time");
     const repeat = readRepeat(body.repeat);
+    const lift = category === "APPOINTMENT" && !repeat ? readTransport(body.transport) : null;
+    let liftName: string | null = null;
+    if (lift?.assigneeId && lift.assigneeId !== me) liftName = (await helperInCircle(circleId, lift.assigneeId)).user.name;
     const respondBy = repeat ? null : optionalDate(body.respondBy, "Answer-by time");
     if (respondBy && respondBy.getTime() <= Date.now()) throw new ValidationError("The answer-by time has already passed");
 
@@ -103,6 +156,8 @@ router.post("/", async (req: AuthRequest, res) => {
     }
 
     let shift;
+    // Filled in inside the transaction when the lift asks someone.
+    const liftAsked: { userId?: string; shiftId?: string } = {};
     if (repeat) {
       const zone = await circleZone(circleId);
       const startDate = localDate(scheduledAt, zone);
@@ -151,6 +206,8 @@ router.post("/", async (req: AuthRequest, res) => {
             notes,
             location,
             source,
+            provider,
+            needsTransport: !!lift,
             circleId,
             assigneeId,
             ownership,
@@ -158,7 +215,6 @@ router.post("/", async (req: AuthRequest, res) => {
             respondBy: ownership === "ASKED" ? respondBy : null,
             createdById: me,
           },
-          include: SHIFT_INCLUDE,
         });
         await tx.taskEvent.create({ data: { type: "CREATED", shiftId: created.id, circleId, actorId: me } });
         if (ownership === "ASKED") {
@@ -166,11 +222,20 @@ router.post("/", async (req: AuthRequest, res) => {
             data: { type: "ASKED", message: firstName(askedName), shiftId: created.id, circleId, actorId: me },
           });
         }
-        return created;
+        if (lift) {
+          const liftTask = await createLift(tx, created, lift, me, liftName);
+          if (liftTask.ownership === "ASKED" && liftTask.assigneeId) {
+            Object.assign(liftAsked, { userId: liftTask.assigneeId, shiftId: liftTask.id });
+          }
+        }
+        return tx.careShift.findUniqueOrThrow({ where: { id: created.id }, include: SHIFT_INCLUDE });
       });
     }
     if (ownership === "ASKED" && assigneeId) {
       notify([assigneeId], { ...ASKED_MESSAGE, data: { screen: "task", circleId, shiftId: shift.id } });
+    }
+    if (liftAsked.userId && liftAsked.shiftId) {
+      notify([liftAsked.userId], { ...ASKED_MESSAGE, data: { screen: "task", circleId, shiftId: liftAsked.shiftId } });
     }
     res.status(201).json(shift);
   } catch (error) {
@@ -393,6 +458,19 @@ router.post("/:shiftId/actions", async (req: AuthRequest, res) => {
       if (result.count === 0) throw new HttpError(409, "Someone changed this task while you were looking");
       if (seriesUpdate) await seriesUpdate(tx);
       if (event) await tx.taskEvent.create({ data: { ...event, shiftId: shift.id, circleId, actorId: me } });
+      // Cancelling an appointment cancels its open lifts too, with the reason.
+      if (event?.type === "CANCELLED" && shift.transports.length) {
+        const openLifts = shift.transports.filter((t) => t.status === "SCHEDULED").map((t) => t.id);
+        if (openLifts.length) {
+          await tx.careShift.updateMany({
+            where: { id: { in: openLifts } },
+            data: { status: "CANCELLED", cancelledAt: new Date(), cancelReason: `Appointment cancelled: ${event.message}`, revision: { increment: 1 } },
+          });
+          await tx.taskEvent.createMany({
+            data: openLifts.map((id) => ({ type: "CANCELLED", message: "Appointment cancelled", shiftId: id, circleId, actorId: me })),
+          });
+        }
+      }
       return tx.careShift.findUniqueOrThrow({ where: { id: shift.id }, include: SHIFT_INCLUDE });
     });
 
@@ -440,6 +518,7 @@ router.patch("/:shiftId", async (req: AuthRequest, res) => {
     if ("notes" in body) (changes.notes = text(body.notes, "Instructions", { max: LIMITS.notes, required: false }) ?? null), changed.push("instructions");
     if ("location" in body) (changes.location = text(body.location, "Location", { max: 200, required: false }) ?? null), changed.push("place");
     if ("source" in body) (changes.source = text(body.source, "Source", { max: 200, required: false }) ?? null), changed.push("source");
+    if ("provider" in body) (changes.provider = text(body.provider, "Clinic or doctor", { max: 200, required: false }) ?? null), changed.push("clinic");
     if ("scheduledAt" in body) {
       const at = optionalDate(body.scheduledAt, "scheduledAt");
       if (!at) throw new ValidationError("scheduledAt must be a valid date and time");
@@ -458,6 +537,17 @@ router.patch("/:shiftId", async (req: AuthRequest, res) => {
       await tx.taskEvent.create({
         data: { type: "EDITED", message: `${changed.join(", ")}${scopeFuture ? " (this and later)" : ""}`, shiftId: shift.id, circleId, actorId: me },
       });
+      // A moved appointment moves its open lifts by the same amount.
+      if (changes.scheduledAt) {
+        const delta = (changes.scheduledAt as Date).getTime() - shift.scheduledAt.getTime();
+        for (const lift of shift.transports.filter((t) => t.status === "SCHEDULED")) {
+          await tx.careShift.update({
+            where: { id: lift.id },
+            data: { scheduledAt: new Date(lift.scheduledAt.getTime() + delta), remindedAt: null, overdueAt: null, revision: { increment: 1 } },
+          });
+          await tx.taskEvent.create({ data: { type: "EDITED", message: "time (appointment moved)", shiftId: lift.id, circleId, actorId: me } });
+        }
+      }
 
       if (scopeFuture) {
         const zone = await circleZone(circleId);
@@ -517,6 +607,30 @@ router.post("/:shiftId/stop-repeating", async (req: AuthRequest, res) => {
     res.json(await loadShift(circleId, shift.id));
   } catch (error) {
     fail(res, error, "Stop repeating error", "Failed to stop the task repeating");
+  }
+});
+
+// POST /api/circles/:circleId/shifts/:shiftId/transport — add a lift to an appointment
+router.post("/:shiftId/transport", async (req: AuthRequest, res) => {
+  try {
+    const circleId = String(req.params.circleId);
+    const me = req.userId!;
+    await requireMember(me, circleId, "write");
+    const shift = await loadShift(circleId, String(req.params.shiftId));
+    if (shift.category !== "APPOINTMENT") throw new ValidationError("Only appointments can have a lift");
+    if (shift.status !== "SCHEDULED") throw new HttpError(409, "This appointment is closed");
+    const lift = readTransport(req.body ?? { minutesBefore: 45 })!;
+    const name = lift.assigneeId && lift.assigneeId !== me ? (await helperInCircle(circleId, lift.assigneeId)).user.name : null;
+    const created = await prisma.$transaction(async (tx) => {
+      await tx.careShift.update({ where: { id: shift.id }, data: { needsTransport: true, revision: { increment: 1 } } });
+      return createLift(tx, shift, lift, me, name);
+    });
+    if (created.ownership === "ASKED" && created.assigneeId) {
+      notify([created.assigneeId], { ...ASKED_MESSAGE, data: { screen: "task", circleId, shiftId: created.id } });
+    }
+    res.status(201).json(await loadShift(circleId, created.id));
+  } catch (error) {
+    fail(res, error, "Add lift error", "Failed to add a lift");
   }
 });
 

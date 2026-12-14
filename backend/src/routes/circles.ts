@@ -7,6 +7,7 @@ import { requireAuth, AuthRequest } from "../middleware/auth";
 import { requireMember } from "../lib/membership";
 import { fail, HttpError, LIMITS, phoneNumber, requiredText, text, ValidationError } from "../lib/validate";
 import taskRoutes, { SHIFT_INCLUDE } from "./tasks";
+import shoppingRoutes from "./shopping";
 import { notify } from "../lib/push";
 
 const router = Router();
@@ -49,6 +50,7 @@ function readRole(value: unknown): "MEMBER" | "VIEWER" | "COORDINATOR" {
 
 // Task routes live in tasks.ts
 router.use("/:circleId/shifts", taskRoutes);
+router.use("/:circleId/shopping", shoppingRoutes);
 
 // GET /api/circles — circles I belong to
 router.get("/", async (req: AuthRequest, res) => {
@@ -157,7 +159,8 @@ router.get("/:circleId/today", async (req: AuthRequest, res) => {
 
     // Only coordinators see the codes of pending invites.
     const invites = circle.invites.map((i) => ({ ...i, code: isCoordinator ? i.code : undefined }));
-    res.json({ currentUserRole: membership.role, circle: { ...circle, invites } });
+    const shoppingOpen = await prisma.shoppingItem.count({ where: { circleId, boughtAt: null } });
+    res.json({ currentUserRole: membership.role, circle: { ...circle, invites }, shoppingOpen });
   } catch (error) {
     fail(res, error, "Today view error", "Failed to load care circle");
   }

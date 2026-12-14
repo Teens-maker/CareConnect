@@ -40,7 +40,7 @@ before(async () => {
   const url = process.env.DATABASE_URL ?? "";
   assert.ok(/test/i.test(url), "Refusing to run: DATABASE_URL must point at a test database (its name must contain 'test')");
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "TaskSeries","PushToken","PasswordReset","TaskEvent","HandoffNote","EmergencyContact","CircleInvite","CareShift","CircleMember","CareCircle","User" CASCADE'
+    'TRUNCATE "ShoppingItem","TaskSeries","PushToken","PasswordReset","TaskEvent","HandoffNote","EmergencyContact","CircleInvite","CareShift","CircleMember","CareCircle","User" CASCADE'
   );
   const { createApp } = await import("../src/app");
   server = createApp().listen(0);
@@ -410,6 +410,92 @@ describe("Repeating tasks, reminders and the task lifecycle", () => {
     assert.equal(cancelled.body.status, "CANCELLED");
     assert.equal((await act(t.body.id, { action: "claim" })).status, 409, "a cancelled task can't be taken");
     assert.equal((await act(t.body.id, { action: "reopen" }, C.token)).body.status, "SCHEDULED");
+  });
+});
+
+describe("Appointments with lifts, and the shopping list", () => {
+  let C: { token: string; id: string };
+  let H: { token: string; id: string };
+  let circleId = "";
+  const shifts = (path = "") => `/api/circles/${circleId}/shifts${path}`;
+  const shop = (path = "") => `/api/circles/${circleId}/shopping${path}`;
+  const inHours = (h: number) => new Date(Date.now() + h * 3600_000);
+
+  before(async () => {
+    C = await register("Zanele Coordinator", "zanele@test.co.za");
+    H = await register("Bongani Helper", "bongani@test.co.za");
+    const created = await call("POST", "/api/circles", { name: "Mkhulu's circle", careRecipientName: "Mkhulu Sipho" }, C.token);
+    circleId = created.body.id;
+    await call("POST", "/api/circles/join", { inviteCode: created.body.inviteCode }, H.token);
+  });
+
+  it("creates an appointment with a lift, moves the lift with it, and cancels the lift with it", async () => {
+    const bad = await call("POST", shifts(), { title: "Eye clinic", category: "APPOINTMENT", scheduledAt: inHours(48).toISOString(), transport: { minutesBefore: 5 } }, C.token);
+    assert.equal(bad.status, 400);
+    const at = inHours(48);
+    const r = await call(
+      "POST",
+      shifts(),
+      { title: "Eye clinic", category: "APPOINTMENT", provider: "Dr Naidoo, Frere Hospital", location: "Frere Hospital", scheduledAt: at.toISOString(), transport: { minutesBefore: 60, assigneeId: H.id } },
+      C.token
+    );
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.provider, "Dr Naidoo, Frere Hospital");
+    assert.equal(r.body.needsTransport, true);
+    assert.equal(r.body.transports.length, 1);
+    assert.equal(r.body.transports[0].ownership, "ASKED", "the driver still has to accept");
+    const liftId = r.body.transports[0].id;
+    const lift = await prisma.careShift.findUniqueOrThrow({ where: { id: liftId } });
+    assert.equal(lift.category, "TRANSPORT");
+    assert.equal(lift.scheduledAt.getTime(), at.getTime() - 3600_000);
+
+    const moved = new Date(at.getTime() + 2 * 3600_000);
+    assert.equal((await call("PATCH", shifts(`/${r.body.id}`), { scheduledAt: moved.toISOString() }, C.token)).status, 200);
+    assert.equal((await prisma.careShift.findUniqueOrThrow({ where: { id: liftId } })).scheduledAt.getTime(), moved.getTime() - 3600_000);
+
+    await call("POST", shifts(`/${r.body.id}/actions`), { action: "cancel", reason: "Clinic moved it to January" }, C.token);
+    const after = await prisma.careShift.findUniqueOrThrow({ where: { id: liftId } });
+    assert.equal(after.status, "CANCELLED");
+    assert.match(after.cancelReason ?? "", /Clinic moved it/);
+  });
+
+  it("adds a lift to an existing appointment, and only to appointments", async () => {
+    const appt = await call("POST", shifts(), { title: "Physio", category: "APPOINTMENT", scheduledAt: inHours(30).toISOString() }, C.token);
+    assert.equal(appt.body.needsTransport, false);
+    const lift = await call("POST", shifts(`/${appt.body.id}/transport`), { minutesBefore: 30 }, H.token);
+    assert.equal(lift.status, 201, JSON.stringify(lift.body));
+    assert.equal(lift.body.ownership, "UNASSIGNED", "nobody has the lift until someone takes it");
+    assert.equal(lift.body.transportFor.id, appt.body.id);
+    const errand = await call("POST", shifts(), { title: "Pharmacy", category: "ERRAND", scheduledAt: inHours(30).toISOString() }, C.token);
+    assert.equal((await call("POST", shifts(`/${errand.body.id}/transport`), {}, C.token)).status, 400);
+  });
+
+  it("keeps everyone's shopping additions, guards changes, and tracks who buys what", async () => {
+    const [a, b] = await Promise.all([
+      call("POST", shop(), { name: "Bread", quantity: "2 loaves" }, C.token),
+      call("POST", shop(), { name: "Rooibos tea", note: "The one in the red box" }, H.token),
+    ]);
+    assert.equal(a.status, 201);
+    assert.equal(b.status, 201);
+    assert.equal((await call("GET", shop(), undefined, C.token)).body.length, 2, "two people adding at once both land");
+    assert.equal((await call("POST", shop(), { name: "" }, C.token)).status, 400);
+
+    const claim = await call("POST", shop(`/${a.body.id}/actions`), { action: "claim" }, H.token);
+    assert.equal(claim.body.purchaser.name, "Bongani Helper");
+    assert.equal((await call("POST", shop(`/${a.body.id}/actions`), { action: "claim" }, C.token)).status, 409, "someone else already said they'll buy it");
+
+    const stale = await call("PATCH", shop(`/${a.body.id}`), { quantity: "3 loaves", expectedRevision: a.body.revision }, C.token);
+    assert.equal(stale.status, 409, "a change based on an old copy is refused, not silently applied");
+
+    const bought = await call("POST", shop(`/${a.body.id}/actions`), { action: "bought" }, H.token);
+    assert.ok(bought.body.boughtAt);
+    assert.equal(bought.body.boughtBy.name, "Bongani Helper");
+    const today = await call("GET", `/api/circles/${circleId}/today`, undefined, C.token);
+    assert.equal(today.body.shoppingOpen, 1);
+
+    assert.equal((await call("DELETE", shop(`/${b.body.id}`), undefined, H.token)).status, 200, "the person who added it can remove it");
+    const c = await call("POST", shop(), { name: "Milk" }, C.token);
+    assert.equal((await call("DELETE", shop(`/${c.body.id}`), undefined, H.token)).status, 403);
   });
 });
 

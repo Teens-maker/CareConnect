@@ -11,6 +11,8 @@ import {
   ago,
   askedMe,
   canComplete,
+  collapseRepeats,
+  liftMissing,
   firstName,
   isMine,
   isOpen,
@@ -91,8 +93,12 @@ export default function TodayScreen() {
 
     const heroId = hero?.shift.id;
     const overdue = open.filter((s) => isOverdue(s, now) && s.id !== heroId);
-    const today = shifts.filter((s) => isToday(s) && !isOverdue(s, now) && s.id !== heroId && !isUnassigned(s));
-    const unassigned = open.filter((s) => isUnassigned(s) && !isOverdue(s, now) && s.id !== heroId);
+    const today = shifts.filter(
+      (s) => isToday(s) && !isOverdue(s, now) && s.id !== heroId && !isUnassigned(s) && s.status !== "CANCELLED"
+    );
+    const unassigned = collapseRepeats(
+      open.filter((s) => isUnassigned(s) && !isOverdue(s, now) && s.id !== heroId && new Date(s.scheduledAt) <= soon)
+    );
     const needsMe = open.filter((s) => askedMe(s, meId) || (isMine(s, meId) && (isOverdue(s, now) || isToday(s)))).length;
 
     // Who has accepted work in the next 7 days.
@@ -108,7 +114,9 @@ export default function TodayScreen() {
       }
     }
     const people = [...counts.values()].sort((a, b) => (a.id === meId ? -1 : b.id === meId ? 1 : b.count - a.count));
-    return { hero, overdue, today, unassigned, needsMe, people };
+    const weekAhead = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
+    const needLift = collapseRepeats(open.filter((s) => liftMissing(s) && new Date(s.scheduledAt) <= weekAhead)).slice(0, 3);
+    return { hero, overdue, today, unassigned, needsMe, people, needLift };
   }, [data, meId, role, canEdit]);
 
   if (loading) return <LoadingScreen />;
@@ -343,6 +351,47 @@ export default function TodayScreen() {
         ))}
       </View>
 
+      {view.needLift.map((s) => (
+        <Pressable
+          key={`lift-${s.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={`No lift arranged yet for ${s.title}, ${whenText(s.scheduledAt)}`}
+          onPress={() => openTask(s)}
+          style={({ pressed }) => [styles.homeRow, styles.flagRow, pressed && { opacity: 0.8 }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: COLORS.attentionBg }]}>
+            <Ionicons name="car-outline" size={20} color={COLORS.attentionText} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={TYPE.bodyStrong}>No lift arranged yet</Text>
+            <Text style={TYPE.meta} numberOfLines={1}>
+              {s.title}, {whenText(s.scheduledAt)}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.attentionText} />
+        </Pressable>
+      ))}
+
+      {canEdit && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Shopping list, ${data.shoppingOpen ?? 0} to buy`}
+          onPress={() => router.push("/shopping")}
+          style={({ pressed }) => [styles.homeRow, pressed && { backgroundColor: COLORS.primarySoft }]}
+        >
+          <View style={styles.quickIcon}>
+            <Ionicons name="cart-outline" size={20} color={COLORS.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={TYPE.bodyStrong}>Shopping list</Text>
+            <Text style={TYPE.meta}>
+              {data.shoppingOpen ? `${data.shoppingOpen} ${data.shoppingOpen === 1 ? "thing" : "things"} to buy` : "Nothing to buy right now"}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.primary} />
+        </Pressable>
+      )}
+
       {!!data.circle.homeAddress && (
         <Pressable
           accessibilityRole="button"
@@ -509,6 +558,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
   },
   directions: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: SPACE.sm, minHeight: 36 },
+  flagRow: { borderColor: COLORS.attention, backgroundColor: COLORS.attentionBg },
   directionsText: { fontFamily: FONTS.bold, fontSize: 14, color: COLORS.primary },
   quick: {
     flex: 1,

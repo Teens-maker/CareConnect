@@ -4,7 +4,7 @@ import { router } from "expo-router";
 import type { CareShift } from "../../lib/api";
 import { runTaskAction, checkTask } from "../../lib/actions";
 import { useCircle } from "../../lib/useCircle";
-import { canComplete, isMine, isOpen, isOverdue, askedMe } from "../../lib/tasks";
+import { canComplete, collapseRepeats, isMine, isOpen, isOverdue, askedMe } from "../../lib/tasks";
 import { SPACE, TYPE } from "../../lib/theme";
 import { AddTaskButton, CircleHeader } from "../../components/CircleHeader";
 import { listCard, TaskRow } from "../../components/TaskRow";
@@ -36,7 +36,7 @@ export default function TasksScreen() {
   const mine = open.filter((s) => isMine(s, meId) || askedMe(s, meId));
   const unresolved = open.filter((s) => s.ownership !== "ACCEPTED");
 
-  const list = filter === "DONE" ? done : filter === "MINE" ? mine : filter === "UNRESOLVED" ? unresolved : open;
+  const list = collapseRepeats(filter === "DONE" ? done : filter === "MINE" ? mine : filter === "UNRESOLVED" ? unresolved : open);
   const overdue = filter === "DONE" ? [] : list.filter((s) => isOverdue(s));
   const rest = filter === "DONE" ? list : list.filter((s) => !isOverdue(s));
 

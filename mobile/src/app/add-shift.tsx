@@ -6,7 +6,9 @@ import { notify } from "../lib/actions";
 import { CATEGORY_META, COLORS, FONTS, isSameDay, RADIUS, SPACE, TOUCH, TYPE } from "../lib/theme";
 import { Banner, Button, Chip } from "../components/ui";
 
-const CATEGORIES: ShiftCategory[] = ["MEDICATION", "SHIFT", "APPOINTMENT", "ERRAND"];
+const CATEGORIES: ShiftCategory[] = ["MEDICATION", "SHIFT", "APPOINTMENT", "ERRAND", "TRANSPORT"];
+const LEAVE = [30, 45, 60, 90];
+const leaveLabel = (m: number) => (m < 60 ? `${m} min before` : m === 60 ? "1 hour before" : "1½ hours before");
 const TIME_PRESETS = ["08:00", "12:00", "14:00", "18:00", "20:00"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const UNTIL = [
@@ -76,6 +78,11 @@ export default function AddTaskScreen() {
   const [location, setLocation] = useState("");
   const [notes, setNotes] = useState("");
   const [source, setSource] = useState("");
+  const [provider, setProvider] = useState("");
+  const [needsLift, setNeedsLift] = useState(false);
+  const [leave, setLeave] = useState(45);
+  // null = nobody yet
+  const [driver, setDriver] = useState<string | null>(null);
   const [repeat, setRepeat] = useState<"none" | "DAILY" | "WEEKLY">("none");
   const [weekdays, setWeekdays] = useState<number[]>([]);
   const [until, setUntil] = useState<(typeof UNTIL)[number]["key"]>("none");
@@ -143,6 +150,8 @@ export default function AddTaskScreen() {
         notes: notes.trim() || undefined,
         location: location.trim() || undefined,
         source: category === "MEDICATION" ? source.trim() || undefined : undefined,
+        provider: category === "APPOINTMENT" ? provider.trim() || undefined : undefined,
+        transport: category === "APPOINTMENT" && needsLift && repeat === "none" ? { minutesBefore: leave, assigneeId: driver } : null,
         repeat: repeatPayload(),
         respondBy: respondByIso(),
       });
@@ -291,6 +300,53 @@ export default function AddTaskScreen() {
         maxLength={200}
       />
 
+      {category === "APPOINTMENT" && (
+        <>
+          <Text style={styles.label}>Clinic or doctor (optional)</Text>
+          <TextInput
+            accessibilityLabel="Clinic or doctor"
+            style={styles.input}
+            placeholder="e.g. Dr Naidoo, Frere Hospital eye clinic"
+            placeholderTextColor={COLORS.textMuted}
+            value={provider}
+            onChangeText={setProvider}
+            maxLength={200}
+          />
+          {repeat === "none" && (
+            <>
+              <Text style={styles.label}>Does someone need to drive?</Text>
+              <View style={styles.wrap} accessibilityRole="radiogroup">
+                <Chip label="No lift needed" selected={!needsLift} onPress={() => setNeedsLift(false)} />
+                <Chip label="Needs a lift" icon="car-outline" selected={needsLift} onPress={() => setNeedsLift(true)} />
+              </View>
+              {needsLift && (
+                <>
+                  <Text style={styles.label}>Leave</Text>
+                  <View style={styles.wrap}>
+                    {LEAVE.map((m) => (
+                      <Chip key={m} label={leaveLabel(m)} selected={leave === m} onPress={() => setLeave(m)} />
+                    ))}
+                  </View>
+                  <Text style={styles.label}>Who drives?</Text>
+                  <View style={styles.wrap}>
+                    <Chip label="Nobody yet" selected={driver === null} onPress={() => setDriver(null)} />
+                    {helpers.map((m) => (
+                      <Chip
+                        key={m.user.id}
+                        label={m.user.id === meId ? "Me" : m.user.name.split(" ")[0]}
+                        selected={driver === m.user.id}
+                        onPress={() => setDriver(m.user.id)}
+                      />
+                    ))}
+                  </View>
+                  <Text style={TYPE.meta}>The lift becomes its own task. Until someone accepts it, the appointment shows “No lift arranged yet”.</Text>
+                </>
+              )}
+            </>
+          )}
+        </>
+      )}
+
       {category === "MEDICATION" && (
         <>
           <Text style={styles.label}>Where is this instruction from? (optional)</Text>
@@ -311,7 +367,7 @@ export default function AddTaskScreen() {
       <TextInput
         accessibilityLabel="Instructions"
         style={[styles.input, styles.multiline]}
-        placeholder="Dose, clinic details, what to bring…"
+        placeholder={category === "APPOINTMENT" ? "What to bring: clinic card, ID, medicines…" : "Dose, clinic details, what to bring…"}
         placeholderTextColor={COLORS.textMuted}
         value={notes}
         onChangeText={setNotes}

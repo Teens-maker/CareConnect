@@ -68,6 +68,7 @@ export const CATEGORY_META: Record<ShiftCategory, { label: string; icon: any; co
   SHIFT: { label: "Care visit", icon: "heart-outline", color: COLORS.primary, bg: COLORS.primarySoft },
   APPOINTMENT: { label: "Appointment", icon: "calendar-outline", color: COLORS.primary, bg: COLORS.primarySoft },
   ERRAND: { label: "Errand", icon: "bag-handle-outline", color: COLORS.primary, bg: COLORS.primarySoft },
+  TRANSPORT: { label: "Lift", icon: "car-outline", color: COLORS.primary, bg: COLORS.primarySoft },
 };
 
 export const MOOD_META: Record<HandoffMood, { label: string; icon: any; color: string; bg: string }> = {

@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import type { CareShift } from "../lib/api";
-import { isCancelled, isOpen, isOverdue, reminderState, statusLine } from "../lib/tasks";
+import { isCancelled, isOpen, isOverdue, liftMissing, reminderState, statusLine } from "../lib/tasks";
 import { CATEGORY_META, COLORS, FONTS, formatDay, formatTime, RADIUS, SPACE, TOUCH, TYPE } from "../lib/theme";
 import { Avatar } from "./ui";
 
@@ -26,7 +26,8 @@ export function TaskRow({ shift, meId, checkable, onCheck, showDay, last }: Prop
   const closed = !isOpen(shift);
   const reminder = isOpen(shift) ? reminderState(shift) : null;
   const overdue = isOverdue(shift);
-  const unresolved = isOpen(shift) && shift.ownership !== "ACCEPTED";
+  const noLift = liftMissing(shift);
+  const unresolved = (isOpen(shift) && shift.ownership !== "ACCEPTED") || noLift;
   const cat = CATEGORY_META[shift.category] ?? CATEGORY_META.SHIFT;
   const when = `${showDay ? formatDay(new Date(shift.scheduledAt)) + ", " : ""}${formatTime(shift.scheduledAt)}`;
 
@@ -76,6 +77,7 @@ export function TaskRow({ shift, meId, checkable, onCheck, showDay, last }: Prop
           {overdue ? "Overdue · " : ""}
           {statusLine(shift, meId)}
           {reminder && reminder.tone !== "quiet" ? ` · ${reminder.label}` : ""}
+          {noLift ? " · no lift arranged" : ""}
         </Text>
       </Pressable>
 

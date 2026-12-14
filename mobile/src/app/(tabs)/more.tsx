@@ -79,6 +79,7 @@ export default function MoreScreen() {
           onPress={() => router.push("/for-me")}
         />
         <Row icon="chatbubbles-outline" label="Care log" hint="Updates and how the day went" onPress={() => router.push("/care-log")} />
+        <Row icon="cart-outline" label="Shopping list" hint="What to buy, and who's buying it" onPress={() => router.push("/shopping")} />
         <Row
           icon="swap-horizontal-outline"
           label="Switch care circle"

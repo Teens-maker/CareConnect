@@ -49,6 +49,7 @@ export default function RootLayout() {
         <Stack.Screen name="add-shift" options={{ title: "New task", presentation: "modal" }} />
         <Stack.Screen name="switch-circle" options={{ title: "Your care circles", presentation: "modal" }} />
         <Stack.Screen name="care-log" options={{ title: "Care log" }} />
+        <Stack.Screen name="shopping" options={{ title: "Shopping list" }} />
         <Stack.Screen name="task/[id]" options={{ title: "Task" }} />
         <Stack.Screen name="for-me" options={{ headerShown: false }} />
         <Stack.Screen name="account" options={{ title: "Your account" }} />
